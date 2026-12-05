@@ -7,8 +7,10 @@ import {
   DEFAULT_QUICK_ACTIONS,
   type CliProviderId,
   type CliProviderInfo,
+  type CliTransport,
   type QuickAction,
 } from '../shared/types';
+import { tryGetVscode } from './vscodeBridge';
 
 export interface CommandExecResult {
   exitCode: number | null;
@@ -30,6 +32,15 @@ export type ExecutableChecker = (
   platform: NodeJS.Platform
 ) => Promise<boolean>;
 
+export interface CopilotProbeResult {
+  available: boolean;
+  extensionId?: string;
+  extensionVersion?: string;
+  availableModels: string[];
+}
+
+export type CopilotExtensionProbe = () => Promise<CopilotProbeResult>;
+
 export interface PathResolutionOptions {
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
@@ -43,56 +54,99 @@ export interface CliDiscoveryOptions {
   probeVersion?: boolean;
   isExecutable?: ExecutableChecker;
   runCommand?: CommandRunner;
+  /** Injectable probe for GitHub Copilot VS Code Extension / vscode.lm discovery */
+  copilotProbe?: CopilotExtensionProbe;
 }
 
 export interface CliProviderDefinition {
   id: CliProviderId;
   displayName: string;
   description: string;
+  transport: CliTransport;
+  extensionId?: string;
   binaryCandidates: string[];
   defaultQuickActions: readonly QuickAction[];
 }
+
+const COPILOT_QUICK_ACTIONS: readonly QuickAction[] = [
+  {
+    id: 'plan',
+    label: '/plan',
+    description: 'Alternar modo de planejamento no Copilot (extensão VS Code)',
+    input: '/plan\r',
+    icon: 'compass',
+  },
+  {
+    id: 'model',
+    label: '/model',
+    description: 'Listar ou trocar modelo disponível do GitHub Copilot',
+    input: '/model\r',
+    icon: 'repeat',
+  },
+  {
+    id: 'clear',
+    label: '/clear',
+    description: 'Limpar histórico da conversa atual no Copilot',
+    input: '/clear\r',
+    icon: 'trash',
+  },
+  {
+    id: 'ctrl-c',
+    label: 'Ctrl+C',
+    description: 'Cancelar geração em andamento do Copilot',
+    input: '\x03',
+    icon: 'stop',
+  },
+] as const;
 
 export const CLI_PROVIDER_DEFINITIONS: Readonly<Record<CliProviderId, CliProviderDefinition>> = {
   claude: {
     id: 'claude',
     displayName: 'Claude Code',
-    description: 'Anthropic Claude Code CLI agêntico no terminal',
+    description: 'Anthropic Claude Code CLI agêntico no terminal (CMD/PTY)',
+    transport: 'pty',
     binaryCandidates: ['claude'],
     defaultQuickActions: DEFAULT_QUICK_ACTIONS,
   },
   codex: {
     id: 'codex',
     displayName: 'OpenAI Codex CLI',
-    description: 'OpenAI Codex CLI para engenharia assistida no terminal',
+    description: 'OpenAI Codex CLI no terminal (CMD/PTY)',
+    transport: 'pty',
     binaryCandidates: ['codex'],
     defaultQuickActions: DEFAULT_QUICK_ACTIONS,
   },
   copilot: {
     id: 'copilot',
-    displayName: 'GitHub Copilot CLI',
-    description: 'GitHub Copilot CLI standalone (copilot) ou extensão (gh copilot)',
-    binaryCandidates: ['copilot', 'gh copilot'],
-    defaultQuickActions: DEFAULT_QUICK_ACTIONS,
+    displayName: 'GitHub Copilot',
+    description: 'GitHub Copilot integrado via Extensão do VS Code (vscode.lm)',
+    transport: 'vscode-lm',
+    extensionId: 'github.copilot-chat',
+    binaryCandidates: [],
+    defaultQuickActions: COPILOT_QUICK_ACTIONS,
   },
   antigravity: {
     id: 'antigravity',
     displayName: 'Google Antigravity CLI',
-    description: 'Google Antigravity CLI (antigravity ou agy)',
+    description: 'Google Antigravity CLI (antigravity ou agy via CMD/PTY)',
+    transport: 'pty',
     binaryCandidates: ['antigravity', 'agy'],
     defaultQuickActions: DEFAULT_QUICK_ACTIONS,
   },
   devin: {
     id: 'devin',
     displayName: 'Devin CLI',
-    description: 'Cognition Devin CLI agêntico',
+    description: 'Cognition Devin CLI agêntico (CMD/PTY)',
+    transport: 'pty',
     binaryCandidates: ['devin'],
     defaultQuickActions: DEFAULT_QUICK_ACTIONS,
   },
 };
 
 const DEFAULT_TIMEOUT_MS = 2000;
-const WINDOWS_PRIORITY_EXTS = ['.exe', '.cmd', '.bat', '.com', '.ps1'];
+/** Strict CMD-only executable extensions on Windows (zero script-host policies). */
+const WINDOWS_PRIORITY_EXTS = ['.exe', '.cmd', '.bat', '.com'];
+const WINDOWS_DISALLOWED_EXTS = new Set(['.ps1', '.psc1', '.psm1', '.psd1']);
 // eslint-disable-next-line no-control-regex
 const SIMPLE_ANSI_REGEX = /\x1B\[[0-?]*[ -/]*[@-~]|\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)/g;
 
@@ -149,9 +203,9 @@ export function getPathDirectories(
 }
 
 /**
- * Builds the prioritized list of executable extensions checked on Windows.
- * Explicitly places .exe/.cmd/.bat/.com/.ps1 first so npm's POSIX shell shims
- * (extensionless files) are never selected ahead of native Windows launchers.
+ * Builds the prioritized list of CMD-compatible executable extensions checked on Windows.
+ * Explicitly places .exe/.cmd/.bat/.com first and excludes blocked script extensions
+ * so discovery is 100% CMD-safe and never picks extensionless POSIX shims.
  */
 export function getWindowsExecutableExtensions(
   env: NodeJS.ProcessEnv = process.env
@@ -160,7 +214,10 @@ export function getWindowsExecutableExtensions(
   const fromEnv = rawPathext
     .split(';')
     .map((ext) => ext.trim().toLowerCase())
-    .filter((ext) => ext.startsWith('.') && ext.length > 1);
+    .filter(
+      (ext) =>
+        ext.startsWith('.') && ext.length > 1 && !WINDOWS_DISALLOWED_EXTS.has(ext)
+    );
 
   const ordered: string[] = [];
   const seen = new Set<string>();
@@ -189,7 +246,8 @@ export async function defaultIsExecutable(
       return false;
     }
     if (platform === 'win32') {
-      return true;
+      const ext = path.win32.extname(filePath).toLowerCase();
+      return !WINDOWS_DISALLOWED_EXTS.has(ext);
     }
     if ((stat.mode & 0o111) !== 0) {
       return true;
@@ -206,7 +264,7 @@ export async function defaultIsExecutable(
 }
 
 /**
- * Resolves an executable binary name against the system PATH on Windows or POSIX.
+ * Resolves an executable binary name against the system PATH on Windows (CMD-only) or POSIX.
  */
 export async function resolveExecutableOnPath(
   commandName: string,
@@ -221,6 +279,14 @@ export async function resolveExecutableOnPath(
   const platform = options.platform ?? process.platform;
   const isExecutable = options.isExecutable ?? defaultIsExecutable;
   const pathImpl = platform === 'win32' ? path.win32 : path.posix;
+
+  // Reject disallowed script extensions directly on Windows
+  if (platform === 'win32') {
+    const explicitExt = pathImpl.extname(cleanName).toLowerCase();
+    if (WINDOWS_DISALLOWED_EXTS.has(explicitExt)) {
+      return undefined;
+    }
+  }
 
   // Direct path provided (contains directory separator)
   if (cleanName.includes('/') || cleanName.includes('\\')) {
@@ -278,8 +344,8 @@ export async function resolveExecutableOnPath(
 }
 
 /**
- * Executes a short-lived diagnostic command (e.g. --version or `gh extension list`)
- * with strict timeout handling so CLI discovery never hangs.
+ * Executes a short-lived diagnostic command (e.g. --version) using ONLY direct binary
+ * execution or `cmd.exe /d /s /c` for Windows batch files, with strict timeout handling.
  */
 export async function defaultCommandRunner(
   command: string,
@@ -293,12 +359,18 @@ export async function defaultCommandRunner(
 
   if (platform === 'win32') {
     const lower = command.toLowerCase();
+    const ext = path.win32.extname(lower);
+    if (WINDOWS_DISALLOWED_EXTS.has(ext)) {
+      return {
+        exitCode: 1,
+        stdout: '',
+        stderr: `Extensão bloqueada no modo CMD-only: ${command}`,
+        timedOut: false,
+      };
+    }
     if (lower.endsWith('.cmd') || lower.endsWith('.bat')) {
       execTarget = getEnvValueCaseInsensitive(env, 'ComSpec') || 'cmd.exe';
       execArgs = ['/d', '/s', '/c', command, ...args];
-    } else if (lower.endsWith('.ps1')) {
-      execTarget = 'powershell.exe';
-      execArgs = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', command, ...args];
     }
   }
 
@@ -398,22 +470,102 @@ async function probeCliVersion(
   }
 }
 
+/**
+ * Probes GitHub Copilot availability exclusively via the VS Code Extension API
+ * (`github.copilot-chat` / `github.copilot` and `vscode.lm.selectChatModels({ vendor: 'copilot' })`).
+ * Never inspects system PATH for CLI binaries.
+ */
+export async function defaultCopilotExtensionProbe(
+  timeoutMs: number = DEFAULT_TIMEOUT_MS
+): Promise<CopilotProbeResult> {
+  const vscodeApi = tryGetVscode();
+  if (!vscodeApi) {
+    return {
+      available: false,
+      availableModels: [],
+    };
+  }
+
+  const chatExt = vscodeApi.extensions?.getExtension('github.copilot-chat');
+  const coreExt = vscodeApi.extensions?.getExtension('github.copilot');
+  const activeExt = chatExt ?? coreExt;
+  const extensionId = activeExt?.id;
+  const packageJson = activeExt?.packageJSON as { version?: unknown } | undefined;
+  const extensionVersion =
+    typeof packageJson?.version === 'string' ? packageJson.version : undefined;
+
+  let availableModels: string[] = [];
+  if (vscodeApi.lm && typeof vscodeApi.lm.selectChatModels === 'function') {
+    try {
+      const models = await Promise.race([
+        Promise.resolve(vscodeApi.lm.selectChatModels({ vendor: 'copilot' })),
+        new Promise<undefined>((resolve) => {
+          setTimeout(() => resolve(undefined), Math.max(500, timeoutMs));
+        }),
+      ]);
+
+      if (Array.isArray(models)) {
+        const seen = new Set<string>();
+        const collected: string[] = [];
+        for (const model of models) {
+          const label = (model.family || model.id || model.name || '').trim();
+          if (label && !seen.has(label.toLowerCase())) {
+            seen.add(label.toLowerCase());
+            collected.push(label);
+          }
+        }
+        availableModels = collected;
+      }
+    } catch {
+      // Models may become available after user grants consent on first chat turn
+    }
+  }
+
+  const available = Boolean(activeExt) || availableModels.length > 0;
+  return {
+    available,
+    extensionId: extensionId ?? (available ? 'github.copilot-chat' : undefined),
+    extensionVersion,
+    availableModels,
+  };
+}
+
 function buildUnavailableProvider(id: CliProviderId): CliProviderInfo {
   const def = CLI_PROVIDER_DEFINITIONS[id];
   return {
     id: def.id,
     displayName: def.displayName,
     description: def.description,
+    transport: def.transport,
+    extensionId: def.extensionId,
+    availableModels: def.transport === 'vscode-lm' ? [] : undefined,
     binaryCandidates: [...def.binaryCandidates],
     available: false,
     defaultQuickActions: cloneQuickActions(def.defaultQuickActions),
   };
 }
 
+function formatCopilotVersionLabel(probe: CopilotProbeResult): string {
+  if (probe.availableModels.length > 0) {
+    const preview = probe.availableModels.slice(0, 3).join(', ');
+    const extra = probe.availableModels.length > 3 ? `, +${probe.availableModels.length - 3}` : '';
+    return `Extensão VS Code (${preview}${extra})`;
+  }
+  if (probe.extensionVersion) {
+    return `Extensão VS Code v${probe.extensionVersion}`;
+  }
+  return 'Extensão VS Code';
+}
+
 async function discoverStandardProvider(
   id: Exclude<CliProviderId, 'copilot'>,
   candidates: readonly string[],
-  options: Required<Pick<CliDiscoveryOptions, 'env' | 'platform' | 'timeoutMs' | 'probeVersion' | 'isExecutable' | 'runCommand'>>
+  options: Required<
+    Pick<
+      CliDiscoveryOptions,
+      'env' | 'platform' | 'timeoutMs' | 'probeVersion' | 'isExecutable' | 'runCommand'
+    >
+  >
 ): Promise<CliProviderInfo> {
   const def = CLI_PROVIDER_DEFINITIONS[id];
 
@@ -440,6 +592,7 @@ async function discoverStandardProvider(
         id: def.id,
         displayName: def.displayName,
         description: def.description,
+        transport: 'pty',
         binaryCandidates: [...def.binaryCandidates],
         available: true,
         resolvedPath,
@@ -454,146 +607,61 @@ async function discoverStandardProvider(
   return buildUnavailableProvider(id);
 }
 
-async function discoverCopilotProvider(
-  options: Required<Pick<CliDiscoveryOptions, 'env' | 'platform' | 'timeoutMs' | 'probeVersion' | 'isExecutable' | 'runCommand'>>
+async function discoverCopilotExtensionProvider(
+  probeFn: CopilotExtensionProbe
 ): Promise<CliProviderInfo> {
   const def = CLI_PROVIDER_DEFINITIONS.copilot;
 
-  // 1. Prefer standalone `copilot` binary if present
-  const standalonePath = await resolveExecutableOnPath('copilot', {
-    env: options.env,
-    platform: options.platform,
-    isExecutable: options.isExecutable,
-  });
-
-  if (standalonePath) {
-    const version = options.probeVersion
-      ? await probeCliVersion(
-          standalonePath,
-          [],
-          options.timeoutMs,
-          options.platform,
-          options.env,
-          options.runCommand
-        )
-      : undefined;
-
-    return {
-      id: def.id,
-      displayName: def.displayName,
-      description: def.description,
-      binaryCandidates: [...def.binaryCandidates],
-      available: true,
-      resolvedPath: standalonePath,
-      spawnCommand: standalonePath,
-      spawnBaseArgs: [],
-      version,
-      defaultQuickActions: cloneQuickActions(def.defaultQuickActions),
-    };
-  }
-
-  // 2. Fallback to GitHub CLI (`gh`) with Copilot extension/subcommand
-  const ghPath = await resolveExecutableOnPath('gh', {
-    env: options.env,
-    platform: options.platform,
-    isExecutable: options.isExecutable,
-  });
-
-  if (!ghPath) {
-    return buildUnavailableProvider('copilot');
-  }
-
-  let hasCopilotExtension = false;
-  let version: string | undefined;
-
+  let probe: CopilotProbeResult;
   try {
-    const extList = await options.runCommand(
-      ghPath,
-      ['extension', 'list'],
-      options.timeoutMs,
-      options.platform,
-      options.env
-    );
-
-    if (!extList.timedOut && extList.exitCode === 0) {
-      const copilotLine = extList.stdout
-        .split(/\r?\n/)
-        .find((line) => /\b(?:gh-)?copilot\b/i.test(line));
-
-      if (copilotLine) {
-        hasCopilotExtension = true;
-        version = parseVersionOutput(copilotLine);
-      }
-    }
+    probe = await probeFn();
   } catch {
-    // Fall through to `gh copilot --help` check
-  }
-
-  if (!hasCopilotExtension) {
-    try {
-      const helpProbe = await options.runCommand(
-        ghPath,
-        ['copilot', '--help'],
-        options.timeoutMs,
-        options.platform,
-        options.env
-      );
-      if (!helpProbe.timedOut && helpProbe.exitCode === 0) {
-        hasCopilotExtension = true;
-      }
-    } catch {
-      hasCopilotExtension = false;
-    }
-  }
-
-  if (!hasCopilotExtension) {
     return buildUnavailableProvider('copilot');
   }
 
-  if (!version && options.probeVersion) {
-    version = await probeCliVersion(
-      ghPath,
-      ['copilot'],
-      options.timeoutMs,
-      options.platform,
-      options.env,
-      options.runCommand
-    );
+  if (!probe.available) {
+    return buildUnavailableProvider('copilot');
   }
 
+  const extensionId = probe.extensionId || def.extensionId || 'github.copilot-chat';
   return {
     id: def.id,
     displayName: def.displayName,
     description: def.description,
-    binaryCandidates: [...def.binaryCandidates],
+    transport: 'vscode-lm',
+    extensionId,
+    availableModels: [...probe.availableModels],
+    binaryCandidates: [],
     available: true,
-    resolvedPath: ghPath,
-    spawnCommand: ghPath,
-    spawnBaseArgs: ['copilot'],
-    version,
+    resolvedPath: `vscode://${extensionId}`,
+    version: formatCopilotVersionLabel(probe),
     defaultQuickActions: cloneQuickActions(def.defaultQuickActions),
   };
 }
 
 /**
- * Pure discovery function scanning all supported agentic CLIs in parallel.
+ * Pure discovery function scanning native PTY CLIs on PATH (CMD-only on Windows)
+ * and GitHub Copilot exclusively via the VS Code Extension / `vscode.lm` API.
  */
 export async function discoverCliProviders(
   options: CliDiscoveryOptions = {}
 ): Promise<CliProviderInfo[]> {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const resolved = {
     env: options.env ?? process.env,
     platform: options.platform ?? process.platform,
-    timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    timeoutMs,
     probeVersion: options.probeVersion ?? true,
     isExecutable: options.isExecutable ?? defaultIsExecutable,
     runCommand: options.runCommand ?? defaultCommandRunner,
   };
+  const copilotProbe =
+    options.copilotProbe ?? (() => defaultCopilotExtensionProbe(timeoutMs));
 
   const results = await Promise.all(
     ALL_CLI_PROVIDER_IDS.map((id) => {
       if (id === 'copilot') {
-        return discoverCopilotProvider(resolved);
+        return discoverCopilotExtensionProvider(copilotProbe);
       }
       return discoverStandardProvider(
         id,
@@ -606,8 +674,18 @@ export async function discoverCliProviders(
   return results;
 }
 
+function cloneProviderInfo(provider: CliProviderInfo): CliProviderInfo {
+  return {
+    ...provider,
+    binaryCandidates: [...provider.binaryCandidates],
+    spawnBaseArgs: provider.spawnBaseArgs ? [...provider.spawnBaseArgs] : undefined,
+    availableModels: provider.availableModels ? [...provider.availableModels] : undefined,
+    defaultQuickActions: cloneQuickActions(provider.defaultQuickActions),
+  };
+}
+
 /**
- * Extension Host service managing system PATH discovery and caching for supported CLIs.
+ * Extension Host service managing CLI PATH discovery and VS Code Copilot extension detection.
  */
 export class CliDiscoveryService {
   private cache: CliProviderInfo[] = [];
@@ -624,25 +702,12 @@ export class CliDiscoveryService {
   }
 
   public getCached(): CliProviderInfo[] {
-    return this.cache.map((provider) => ({
-      ...provider,
-      binaryCandidates: [...provider.binaryCandidates],
-      spawnBaseArgs: provider.spawnBaseArgs ? [...provider.spawnBaseArgs] : undefined,
-      defaultQuickActions: cloneQuickActions(provider.defaultQuickActions),
-    }));
+    return this.cache.map(cloneProviderInfo);
   }
 
   public getProvider(id: CliProviderId): CliProviderInfo | undefined {
     const match = this.cache.find((provider) => provider.id === id);
-    if (!match) {
-      return undefined;
-    }
-    return {
-      ...match,
-      binaryCandidates: [...match.binaryCandidates],
-      spawnBaseArgs: match.spawnBaseArgs ? [...match.spawnBaseArgs] : undefined,
-      defaultQuickActions: cloneQuickActions(match.defaultQuickActions),
-    };
+    return match ? cloneProviderInfo(match) : undefined;
   }
 
   public isProviderAvailable(id: CliProviderId): boolean {

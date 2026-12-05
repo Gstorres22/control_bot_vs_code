@@ -11,11 +11,15 @@ import {
 } from '@shared/types';
 import {
   getPersistedState,
+  isStandalonePreview,
   postMessage,
   setPersistedState,
   subscribeMessages,
+  triggerPreviewHandoffDemo,
+  triggerPreviewTurnLockDemo,
 } from './vscodeApi';
 import { BotAvatar } from './components/BotAvatar';
+import { BotRail } from './components/BotRail';
 import { BotStageHeader } from './components/BotStageHeader';
 import { TerminalCard, type PtyStreamBus } from './components/TerminalCard';
 import { HandoffBar } from './components/HandoffBar';
@@ -42,6 +46,7 @@ const MAX_BUFFER_CHARS_PER_BOT = 120_000;
 
 const INITIAL_HUB_STATE: HubStateSnapshot = {
   workspaceName: '',
+  viewMode: 'sidebar',
   providers: [],
   sessions: [],
   handoffConfig: { ...DEFAULT_HANDOFF_CONFIG },
@@ -63,28 +68,36 @@ const INITIAL_HUB_STATE: HubStateSnapshot = {
 
 export const App: React.FC = () => {
   const persisted = useMemo(() => getPersistedState<PersistedUiState>(), []);
+  const standalone = isStandalonePreview();
 
   const [hubState, setHubState] = useState<HubStateSnapshot>(INITIAL_HUB_STATE);
   const [layoutMode, setLayoutMode] = useState<HubLayoutMode>(() => {
-    if (persisted?.layoutMode === 'focus' || persisted?.layoutMode === 'split') {
+    if (
+      persisted?.layoutMode === 'focus' ||
+      persisted?.layoutMode === 'stack' ||
+      persisted?.layoutMode === 'split'
+    ) {
       return persisted.layoutMode;
     }
-    return typeof window !== 'undefined' && window.innerWidth < 880 ? 'focus' : 'split';
+    return 'focus';
   });
   const [focusedBotId, setFocusedBotId] = useState<string | null>(
     persisted?.focusedBotId ?? null,
   );
   const [focusRequestSeq, setFocusRequestSeq] = useState<number>(0);
 
+  const [isRosterOpen, setIsRosterOpen] = useState<boolean>(false);
+  const [isSidebarPreviewFrame, setIsSidebarPreviewFrame] = useState<boolean>(false);
   const [isBotManagerOpen, setIsBotManagerOpen] = useState<boolean>(false);
   const [botManagerMode, setBotManagerMode] = useState<'list' | 'create' | 'edit'>('list');
   const [editingBotId, setEditingBotId] = useState<string | null>(null);
   const [isMemoryDrawerOpen, setIsMemoryDrawerOpen] = useState<boolean>(false);
   const [toasts, setToasts] = useState<ToastNotification[]>([]);
 
-  // Imperative PTY streaming bus (bypasses React state for 60fps xterm TUI rendering)
+  // Imperative PTY streaming bus (bypasses React state for 60fps native xterm rendering)
   const dataListenersRef = useRef<Map<string, Set<(chunk: string) => void>>>(new Map());
   const clearListenersRef = useRef<Map<string, Set<() => void>>>(new Map());
+  const scrollListenersRef = useRef<Map<string, Set<() => void>>>(new Map());
   const buffersRef = useRef<Map<string, PtyRingBuffer>>(new Map());
 
   const ptyBus = useMemo<PtyStreamBus>(
@@ -114,6 +127,20 @@ export const App: React.FC = () => {
           set?.delete(listener);
           if (set && set.size === 0) {
             clearListenersRef.current.delete(botId);
+          }
+        };
+      },
+      subscribeScrollBottom(botId, listener) {
+        let set = scrollListenersRef.current.get(botId);
+        if (!set) {
+          set = new Set();
+          scrollListenersRef.current.set(botId, set);
+        }
+        set.add(listener);
+        return () => {
+          set?.delete(listener);
+          if (set && set.size === 0) {
+            scrollListenersRef.current.delete(botId);
           }
         };
       },
@@ -152,17 +179,15 @@ export const App: React.FC = () => {
       setToasts((prev) => [...prev.slice(-3), { id, level, message }]);
       window.setTimeout(() => {
         setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, 4800);
+      }, 4500);
     },
     [],
   );
 
-  // Persist UI preferences
   useEffect(() => {
     setPersistedState<PersistedUiState>({ layoutMode, focusedBotId });
   }, [layoutMode, focusedBotId]);
 
-  // Subscribe to Extension Host (or standalone mock) messages and signal ready
   useEffect(() => {
     const unsubscribe = subscribeMessages((msg: ExtToWebviewMessage) => {
       switch (msg.type) {
@@ -174,6 +199,9 @@ export const App: React.FC = () => {
             }
             return msg.state.sessions[0]?.config.id ?? null;
           });
+          if (msg.state.viewMode === 'sidebar' && window.innerWidth < 680) {
+            setLayoutMode((prev) => (prev === 'split' ? 'focus' : prev));
+          }
           break;
         }
 
@@ -280,20 +308,22 @@ export const App: React.FC = () => {
     return hubState.sessions[0]?.config.id ?? null;
   }, [focusedBotId, hubState.sessions]);
 
-  const activeHandoffTargetId = useMemo(() => {
-    const handingOff = hubState.sessions.find(
-      (s) => s.state === 'handoff' && Boolean(s.handoffTargetId),
-    );
-    return handingOff?.handoffTargetId ?? null;
-  }, [hubState.sessions]);
+  const activeSession = useMemo(
+    () => hubState.sessions.find((s) => s.config.id === activeBotId) ?? null,
+    [hubState.sessions, activeBotId],
+  );
+
+  const activeHandoffSession = useMemo(
+    () => hubState.sessions.find((s) => s.state === 'handoff' && Boolean(s.handoffTargetId)) ?? null,
+    [hubState.sessions],
+  );
 
   const providersById = useMemo(
     () => new Map(hubState.providers.map((p) => [p.id, p])),
     [hubState.providers],
   );
 
-  // Handlers
-  const handleSelectBotFromStage = useCallback((botId: string) => {
+  const handleSelectBot = useCallback((botId: string) => {
     setFocusedBotId(botId);
     setFocusRequestSeq((n) => n + 1);
   }, []);
@@ -302,11 +332,41 @@ export const App: React.FC = () => {
     setFocusedBotId(botId);
   }, []);
 
-  const handleOpenBotManager = useCallback((mode: 'list' | 'create', editId: string | null = null) => {
-    setBotManagerMode(editId ? 'edit' : mode);
-    setEditingBotId(editId);
-    setIsBotManagerOpen(true);
+  const handleOpenBotManager = useCallback(
+    (mode: 'list' | 'create', editId: string | null = null) => {
+      setBotManagerMode(editId ? 'edit' : mode);
+      setEditingBotId(editId);
+      setIsBotManagerOpen(true);
+    },
+    [],
+  );
+
+  const handleSendPrompt = useCallback((botId: string, prompt: string) => {
+    // Immediate optimistic transition so the avatar & header react the instant Enter is pressed
+    setHubState((prev) => ({
+      ...prev,
+      sessions: prev.sessions.map((s) =>
+        s.config.id === botId && (s.state === 'stopped' || s.state === 'idle' || s.state === 'error')
+          ? { ...s, state: 'working', lastActivityAt: Date.now(), errorMessage: undefined }
+          : s,
+      ),
+    }));
+    scrollListenersRef.current.get(botId)?.forEach((fn) => fn());
+    postMessage({ type: 'bot:sendPrompt', botId, prompt });
   }, []);
+
+  const handleSendPromptUnavailable = useCallback(
+    (session: HubStateSnapshot['sessions'][number]) => {
+      const provider = providersById.get(session.config.cliProvider);
+      const isCopilot =
+        provider?.transport === 'vscode-lm' || session.config.cliProvider === 'copilot';
+      const reason = isCopilot
+        ? `Provedor GitHub Copilot indisponível para ${session.config.name}. Instale/habilite a extensão "GitHub Copilot Chat" no VS Code ou troque o provedor em Editar Bot.`
+        : `Provedor "${provider?.displayName ?? session.config.cliProvider}" não está disponível neste ambiente para ${session.config.name}. Verifique o PATH (CMD) ou troque o provedor em Editar Bot.`;
+      pushToast('error', reason);
+    },
+    [providersById, pushToast],
+  );
 
   const handlePtyInput = useCallback((botId: string, data: string) => {
     postMessage({ type: 'pty:input', botId, data });
@@ -398,102 +458,165 @@ export const App: React.FC = () => {
 
   const availableCliCount = hubState.providers.filter((p) => p.available).length;
 
-  return (
-    <div className="hub-shell">
-      {/* Top Grok Bot Stage + Controls */}
-      <BotStageHeader
-        workspaceName={hubState.workspaceName}
-        providers={hubState.providers}
-        sessions={hubState.sessions}
-        focusedBotId={activeBotId}
-        layoutMode={layoutMode}
-        turnLock={hubState.turnLock}
-        memory={hubState.memory}
-        isMemoryDrawerOpen={isMemoryDrawerOpen}
-        onSelectBot={handleSelectBotFromStage}
-        onChangeLayout={setLayoutMode}
-        onOpenBotManager={(mode) => handleOpenBotManager(mode, null)}
-        onToggleMemoryDrawer={() => setIsMemoryDrawerOpen((prev) => !prev)}
-        onResetTurnLock={handleResetTurnLock}
-      />
-
-      {/* Native xterm.js Terminal Arena */}
-      <main className={`terminal-arena layout-${layoutMode}`}>
-        {hubState.sessions.length === 0 ? (
-          <div className="empty-hub-state">
-            <BotAvatar
-              preset="grok-orb"
-              accentColor="#38bdf8"
-              state="idle"
-              size={84}
-              label="Multi-CLI Bot Hub"
-            />
-            <h1 className="empty-hub-title">Nenhum Grok Bot configurado ainda</h1>
-            <p className="empty-hub-desc">
-              Crie bots com CLIs detectados no seu sistema ({availableCliCount} de{' '}
-              {hubState.providers.length} disponíveis) para rodar terminais PTY nativos lado a lado com
-              memória compartilhada <code style={{ fontFamily: 'var(--font-mono)' }}>.memoria/</code> e
-              handoffs lacônicos.
-            </p>
-            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'center' }}>
-              <button
-                type="button"
-                className="btn-primary"
-                onClick={() => handleOpenBotManager('create', null)}
-              >
-                + Criar Primeiro Bot
-              </button>
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={() => handleOpenBotManager('list', null)}
-              >
-                Ver CLIs Detectados
-              </button>
-            </div>
+  const shellContent = (
+    <div className={`hub-shell app-shell ${isSidebarPreviewFrame ? 'is-sidebar-frame' : ''}`}>
+      {/* Standalone Browser Preview Strip (hidden inside real VS Code) */}
+      {standalone && (
+        <div className="preview-demo-strip">
+          <span className="preview-demo-label">Preview Interativo</span>
+          <div className="preview-demo-actions">
+            <button
+              type="button"
+              className={`preview-demo-btn ${isSidebarPreviewFrame ? 'is-active' : ''}`}
+              onClick={() => setIsSidebarPreviewFrame((prev) => !prev)}
+            >
+              {isSidebarPreviewFrame ? '🖥 Tela Cheia' : '📱 Dock 460px'}
+            </button>
+            <button
+              type="button"
+              className={`preview-demo-btn ${isRosterOpen ? 'is-active' : ''}`}
+              onClick={() => setIsRosterOpen((prev) => !prev)}
+            >
+              ⊞ Roster
+            </button>
+            <button
+              type="button"
+              className="preview-demo-btn"
+              onClick={() => triggerPreviewHandoffDemo()}
+            >
+              ⚡ Handoff
+            </button>
+            <button
+              type="button"
+              className="preview-demo-btn"
+              onClick={() => triggerPreviewTurnLockDemo()}
+            >
+              🔒 Trava 2/2
+            </button>
           </div>
-        ) : (
-          hubState.sessions.map((session) => {
-            const isFocused = session.config.id === activeBotId;
-            const isVisible = layoutMode === 'split' || isFocused;
-            return (
-              <TerminalCard
-                key={session.config.id}
-                session={session}
-                provider={providersById.get(session.config.cliProvider)}
-                isVisible={isVisible}
-                isFocused={isFocused}
-                isHandoffTarget={activeHandoffTargetId === session.config.id}
-                focusRequestSeq={focusRequestSeq}
-                ptyBus={ptyBus}
-                onFocusCard={handleFocusCard}
-                onInput={handlePtyInput}
-                onResize={handlePtyResize}
-                onQuickAction={handleQuickAction}
-                onBootstrap={handleBootstrap}
-                onStart={handleStartBot}
-                onStop={handleStopBot}
-                onRestart={handleRestartBot}
-                onEditBot={(id) => handleOpenBotManager('list', id)}
-              />
-            );
-          })
-        )}
-      </main>
+        </div>
+      )}
 
-      {/* Laconic Handoff Bar + Turn Lock Banner */}
-      <HandoffBar
-        sessions={hubState.sessions}
-        handoffConfig={hubState.handoffConfig}
-        turnLock={hubState.turnLock}
-        recentHandoffs={hubState.recentHandoffs}
-        onDispatchHandoff={handleDispatchHandoff}
-        onApprovePending={handleApprovePending}
-        onResetTurnLock={handleResetTurnLock}
-        onToggleAutoDetect={handleToggleAutoDetect}
-      />
+      {/* Two-Column Right-Side Dock Layout: Slim Bot Rail (Left) + Active Bot Canvas (Right) */}
+      <div className="hub-workspace-row">
+        <BotRail
+          workspaceName={hubState.workspaceName}
+          providers={hubState.providers}
+          sessions={hubState.sessions}
+          activeBotId={activeBotId}
+          handoffSourceId={activeHandoffSession?.config.id ?? null}
+          handoffTargetId={activeHandoffSession?.handoffTargetId ?? null}
+          isRosterOpen={isRosterOpen}
+          isMemoryDrawerOpen={isMemoryDrawerOpen}
+          memory={hubState.memory}
+          onSelectBot={handleSelectBot}
+          onToggleRoster={() => setIsRosterOpen((prev) => !prev)}
+          onCloseRoster={() => setIsRosterOpen(false)}
+          onOpenBotManager={(mode) => handleOpenBotManager(mode, null)}
+          onToggleMemoryDrawer={() => setIsMemoryDrawerOpen((prev) => !prev)}
+        />
 
-      {/* CLI Auto-Discovery & Bot CRUD Modal */}
+        <div className="hub-main-column">
+          <BotStageHeader
+            activeSession={activeSession}
+            activeProvider={
+              activeSession ? providersById.get(activeSession.config.cliProvider) : undefined
+            }
+            sessions={hubState.sessions}
+            providers={hubState.providers}
+            layoutMode={layoutMode}
+            turnLock={hubState.turnLock}
+            memory={hubState.memory}
+            recentHandoffs={hubState.recentHandoffs}
+            isMemoryDrawerOpen={isMemoryDrawerOpen}
+            onToggleRoster={() => setIsRosterOpen((prev) => !prev)}
+            onChangeLayout={setLayoutMode}
+            onOpenBotManager={handleOpenBotManager}
+            onToggleMemoryDrawer={() => setIsMemoryDrawerOpen((prev) => !prev)}
+            onResetTurnLock={handleResetTurnLock}
+          />
+
+          <main className={`terminal-arena layout-${layoutMode}`}>
+            {hubState.sessions.length === 0 ? (
+              <div className="empty-hub-state">
+                <BotAvatar
+                  preset="grok-orb"
+                  accentColor="#ff6b1a"
+                  state="idle"
+                  size={78}
+                  label="Multi-CLI Bot Hub"
+                />
+                <h1 className="empty-hub-title">Nenhum Bot configurado ainda</h1>
+                <p className="empty-hub-desc">
+                  Crie bots usando CLIs nativos (CMD/PTY) ou a extensão GitHub Copilot do VS Code (
+                  {availableCliCount} de {hubState.providers.length} disponíveis).
+                </p>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'center' }}>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    onClick={() => handleOpenBotManager('create', null)}
+                  >
+                    + Criar Primeiro Bot
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => handleOpenBotManager('list', null)}
+                  >
+                    Ver Provedores
+                  </button>
+                </div>
+              </div>
+            ) : (
+              hubState.sessions.map((session) => {
+                const isFocused = session.config.id === activeBotId;
+                const isVisible = layoutMode !== 'focus' || isFocused;
+                return (
+                  <TerminalCard
+                    key={session.config.id}
+                    session={session}
+                    provider={providersById.get(session.config.cliProvider)}
+                    layoutMode={layoutMode}
+                    isVisible={isVisible}
+                    isFocused={isFocused}
+                    isHandoffTarget={activeHandoffSession?.handoffTargetId === session.config.id}
+                    focusRequestSeq={focusRequestSeq}
+                    ptyBus={ptyBus}
+                    onFocusCard={handleFocusCard}
+                    onInput={handlePtyInput}
+                    onResize={handlePtyResize}
+                    onQuickAction={handleQuickAction}
+                    onBootstrap={handleBootstrap}
+                    onStart={handleStartBot}
+                    onStop={handleStopBot}
+                    onRestart={handleRestartBot}
+                    onEditBot={(id) => handleOpenBotManager('list', id)}
+                  />
+                );
+              })
+            )}
+          </main>
+
+          {/* Rounded Bottom Pill Composer + Handoff Popover + Turn Lock Banner */}
+          <HandoffBar
+            activeSession={activeSession}
+            sessions={hubState.sessions}
+            handoffConfig={hubState.handoffConfig}
+            turnLock={hubState.turnLock}
+            onSendPrompt={handleSendPrompt}
+            onSendPromptUnavailable={handleSendPromptUnavailable}
+            onOpenCreateBot={() => handleOpenBotManager('create', null)}
+            onDispatchHandoff={handleDispatchHandoff}
+            onApprovePending={handleApprovePending}
+            onResetTurnLock={handleResetTurnLock}
+            onToggleAutoDetect={handleToggleAutoDetect}
+            onOpenMemoryDrawer={() => setIsMemoryDrawerOpen(true)}
+          />
+        </div>
+      </div>
+
+      {/* CLI & Copilot Extension Auto-Discovery + Bot CRUD Modal */}
       <BotManagerModal
         isOpen={isBotManagerOpen}
         initialMode={botManagerMode}
@@ -518,7 +641,7 @@ export const App: React.FC = () => {
         onOpenInEditor={handleOpenMemoryInEditor}
       />
 
-      {/* Floating Toast Notifications */}
+      {/* Floating Top-Right Toast Notifications */}
       {toasts.length > 0 && (
         <div className="toast-stack" aria-live="polite">
           {toasts.map((toast) => (
@@ -539,4 +662,10 @@ export const App: React.FC = () => {
       )}
     </div>
   );
+
+  if (standalone && isSidebarPreviewFrame) {
+    return <div className="preview-outer-backdrop">{shellContent}</div>;
+  }
+
+  return shellContent;
 };

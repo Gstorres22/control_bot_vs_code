@@ -12,6 +12,7 @@ import {
   resolveExecutableOnPath,
   type CommandExecResult,
   type CommandRunner,
+  type CopilotExtensionProbe,
 } from '../src/services/cliDiscovery';
 
 const tempDirs: string[] = [];
@@ -31,7 +32,7 @@ afterEach(async () => {
   }
 });
 
-describe('cliDiscovery — PATH & extension helpers', () => {
+describe('cliDiscovery — PATH & 100% CMD extension helpers', () => {
   it('splits PATH on Windows with quotes and case-insensitive deduplication', () => {
     const dirs = getPathDirectories(
       {
@@ -54,14 +55,17 @@ describe('cliDiscovery — PATH & extension helpers', () => {
     expect(dirs).toEqual(['/usr/local/bin', '/opt/Bin', '/opt/bin']);
   });
 
-  it('prioritizes native Windows executable extensions ahead of custom PATHEXT entries', () => {
+  it('prioritizes CMD-compatible extensions (.exe/.cmd/.bat/.com) and strictly excludes .ps1 scripts', () => {
     const exts = getWindowsExecutableExtensions({
-      PATHEXT: '.JS;.VBS;.CMD;.EXE',
+      PATHEXT: '.PS1;.PSC1;.PSM1;.PSD1;.JS;.VBS;.CMD;.EXE',
     });
 
-    expect(exts.slice(0, 5)).toEqual(['.exe', '.cmd', '.bat', '.com', '.ps1']);
+    expect(exts.slice(0, 4)).toEqual(['.exe', '.cmd', '.bat', '.com']);
+    expect(exts).not.toContain('.ps1');
+    expect(exts).not.toContain('.psc1');
+    expect(exts).not.toContain('.psm1');
+    expect(exts).not.toContain('.psd1');
     expect(exts).toContain('.js');
-    expect(exts).toContain('.vbs');
   });
 
   it('parses semver versions and strips ANSI sequences cleanly', () => {
@@ -73,19 +77,20 @@ describe('cliDiscovery — PATH & extension helpers', () => {
   });
 });
 
-describe('cliDiscovery — resolveExecutableOnPath', () => {
-  it('resolves Windows .exe/.cmd/.ps1 in priority order and ignores extensionless shims', async () => {
+describe('cliDiscovery — resolveExecutableOnPath (CMD-only on Windows)', () => {
+  it('resolves Windows .exe/.cmd/.bat in priority order and ignores extensionless shims AND .ps1 scripts', async () => {
     const existing = new Set<string>([
       'C:\\bin\\claude', // extensionless POSIX shim from npm
       'C:\\bin\\claude.cmd',
       'C:\\bin\\codex.exe',
-      'C:\\bin\\devin.ps1',
+      'C:\\bin\\devin.ps1', // MUST be ignored (zero PowerShell)
+      'C:\\bin\\agy.bat',
     ]);
 
     const isExecutable = async (filePath: string): Promise<boolean> =>
       existing.has(filePath);
 
-    const env = { PATH: 'C:\\bin' };
+    const env = { PATH: 'C:\\bin', PATHEXT: '.COM;.EXE;.BAT;.CMD;.PS1' };
 
     expect(
       await resolveExecutableOnPath('claude', { env, platform: 'win32', isExecutable })
@@ -95,9 +100,17 @@ describe('cliDiscovery — resolveExecutableOnPath', () => {
       await resolveExecutableOnPath('codex', { env, platform: 'win32', isExecutable })
     ).toBe('C:\\bin\\codex.exe');
 
+    // .ps1 must NEVER resolve on Windows
     expect(
       await resolveExecutableOnPath('devin', { env, platform: 'win32', isExecutable })
-    ).toBe('C:\\bin\\devin.ps1');
+    ).toBeUndefined();
+    expect(
+      await resolveExecutableOnPath('C:\\bin\\devin.ps1', { env, platform: 'win32', isExecutable })
+    ).toBeUndefined();
+
+    expect(
+      await resolveExecutableOnPath('agy', { env, platform: 'win32', isExecutable })
+    ).toBe('C:\\bin\\agy.bat');
 
     expect(
       await resolveExecutableOnPath('missing', { env, platform: 'win32', isExecutable })
@@ -126,41 +139,67 @@ describe('cliDiscovery — resolveExecutableOnPath', () => {
     expect(resolved).toBe('/usr/local/bin/claude');
   });
 
-  it('validates real files on disk with defaultIsExecutable', async () => {
+  it('validates real files on disk with defaultIsExecutable and rejects .ps1 on Windows', async () => {
     const dir = await makeTempDir();
-    const fakeBin = path.join(dir, 'claude.exe');
-    await fs.writeFile(fakeBin, 'stub', 'utf8');
+    const fakeExe = path.join(dir, 'claude.exe');
+    const fakeCmd = path.join(dir, 'codex.cmd');
+    const fakePs1 = path.join(dir, 'blocked.ps1');
+    await fs.writeFile(fakeExe, 'stub', 'utf8');
+    await fs.writeFile(fakeCmd, '@echo off\r\n', 'utf8');
+    await fs.writeFile(fakePs1, 'Write-Host hi\r\n', 'utf8');
 
-    expect(await defaultIsExecutable(fakeBin, 'win32')).toBe(true);
+    expect(await defaultIsExecutable(fakeExe, 'win32')).toBe(true);
+    expect(await defaultIsExecutable(fakeCmd, 'win32')).toBe(true);
+    expect(await defaultIsExecutable(fakePs1, 'win32')).toBe(false);
     expect(await defaultIsExecutable(dir, 'win32')).toBe(false);
     expect(await defaultIsExecutable(path.join(dir, 'nope.exe'), 'win32')).toBe(false);
   });
 });
 
 describe('cliDiscovery — discoverCliProviders & CliDiscoveryService', () => {
-  it('prefers standalone copilot binary over gh copilot when both exist', async () => {
-    const existing = new Set<string>(['/usr/local/bin/copilot', '/usr/local/bin/gh']);
-    const runCommand = vi.fn<CommandRunner>(async (cmd, args): Promise<CommandExecResult> => {
-      if (cmd === '/usr/local/bin/copilot' && args.includes('--version')) {
-        return { exitCode: 0, stdout: 'copilot 2.4.0\n', stderr: '', timedOut: false };
-      }
-      return { exitCode: 1, stdout: '', stderr: '', timedOut: false };
-    });
+  it('discovers GitHub Copilot ONLY via VS Code extension probe (never PATH binaries)', async () => {
+    const existing = new Set<string>(['/usr/local/bin/copilot', '/usr/local/bin/gh', '/usr/local/bin/claude']);
+    const runCommand = vi.fn<CommandRunner>(async (_cmd, _args): Promise<CommandExecResult> => ({
+      exitCode: 0,
+      stdout: 'v1.0.50\n',
+      stderr: '',
+      timedOut: false,
+    }));
+
+    const copilotProbe = vi.fn<CopilotExtensionProbe>(async () => ({
+      available: true,
+      extensionId: 'github.copilot-chat',
+      extensionVersion: '0.25.0',
+      availableModels: ['gpt-4o', 'claude-3.5-sonnet'],
+    }));
 
     const providers = await discoverCliProviders({
       env: { PATH: '/usr/local/bin' },
       platform: 'linux',
       isExecutable: async (p) => existing.has(p),
       runCommand,
+      copilotProbe,
     });
 
     const copilot = providers.find((p) => p.id === 'copilot');
     expect(copilot).toBeDefined();
     expect(copilot?.available).toBe(true);
-    expect(copilot?.resolvedPath).toBe('/usr/local/bin/copilot');
-    expect(copilot?.spawnCommand).toBe('/usr/local/bin/copilot');
-    expect(copilot?.spawnBaseArgs).toEqual([]);
-    expect(copilot?.version).toBe('2.4.0');
+    expect(copilot?.transport).toBe('vscode-lm');
+    expect(copilot?.extensionId).toBe('github.copilot-chat');
+    expect(copilot?.resolvedPath).toBe('vscode://github.copilot-chat');
+    expect(copilot?.availableModels).toEqual(['gpt-4o', 'claude-3.5-sonnet']);
+    expect(copilot?.binaryCandidates).toEqual([]);
+    expect(copilot?.version).toContain('Extensão VS Code');
+    expect(copilot?.version).toContain('gpt-4o');
+
+    // Never invoked PATH `copilot` or `gh` CLI
+    expect(runCommand).not.toHaveBeenCalledWith(
+      '/usr/local/bin/copilot',
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.anything()
+    );
     expect(runCommand).not.toHaveBeenCalledWith(
       '/usr/local/bin/gh',
       expect.anything(),
@@ -168,83 +207,26 @@ describe('cliDiscovery — discoverCliProviders & CliDiscoveryService', () => {
       expect.anything(),
       expect.anything()
     );
+
+    const claude = providers.find((p) => p.id === 'claude');
+    expect(claude?.available).toBe(true);
+    expect(claude?.transport).toBe('pty');
+    expect(claude?.resolvedPath).toBe('/usr/local/bin/claude');
   });
 
-  it('detects gh copilot via `gh extension list` when standalone copilot is missing', async () => {
-    const existing = new Set<string>(['C:\\Program Files\\GitHub CLI\\gh.exe']);
-    const runCommand = vi.fn<CommandRunner>(async (_cmd, args): Promise<CommandExecResult> => {
-      if (args[0] === 'extension' && args[1] === 'list') {
-        return {
-          exitCode: 0,
-          stdout: 'gh copilot\tgithub/gh-copilot\tv1.1.2\n',
-          stderr: '',
-          timedOut: false,
-        };
-      }
-      return { exitCode: 1, stdout: '', stderr: '', timedOut: false };
-    });
-
+  it('marks Copilot unavailable even if `copilot` or `gh` CLI exists on PATH when VS Code extension is absent', async () => {
+    const existing = new Set<string>(['C:\\bin\\copilot.exe', 'C:\\bin\\gh.exe']);
     const providers = await discoverCliProviders({
-      env: { PATH: 'C:\\Program Files\\GitHub CLI' },
+      env: { PATH: 'C:\\bin' },
       platform: 'win32',
+      probeVersion: false,
       isExecutable: async (p) => existing.has(p),
-      runCommand,
-    });
-
-    const copilot = providers.find((p) => p.id === 'copilot');
-    expect(copilot?.available).toBe(true);
-    expect(copilot?.resolvedPath).toBe('C:\\Program Files\\GitHub CLI\\gh.exe');
-    expect(copilot?.spawnCommand).toBe('C:\\Program Files\\GitHub CLI\\gh.exe');
-    expect(copilot?.spawnBaseArgs).toEqual(['copilot']);
-    expect(copilot?.version).toBe('v1.1.2');
-  });
-
-  it('falls back to `gh copilot --help` when `gh extension list` does not include copilot', async () => {
-    const existing = new Set<string>(['/usr/bin/gh']);
-    const runCommand = vi.fn<CommandRunner>(async (_cmd, args): Promise<CommandExecResult> => {
-      if (args[0] === 'extension' && args[1] === 'list') {
-        return { exitCode: 0, stdout: 'gh dash\tdlvh/gh-dash\tv4.0.0\n', stderr: '', timedOut: false };
-      }
-      if (args[0] === 'copilot' && args[1] === '--help') {
-        return { exitCode: 0, stdout: 'GitHub Copilot in the CLI\n', stderr: '', timedOut: false };
-      }
-      if (args[0] === 'copilot' && args[1] === '--version') {
-        return { exitCode: 0, stdout: 'v1.5.0', stderr: '', timedOut: false };
-      }
-      return { exitCode: 1, stdout: '', stderr: '', timedOut: false };
-    });
-
-    const providers = await discoverCliProviders({
-      env: { PATH: '/usr/bin' },
-      platform: 'linux',
-      isExecutable: async (p) => existing.has(p),
-      runCommand,
-    });
-
-    const copilot = providers.find((p) => p.id === 'copilot');
-    expect(copilot?.available).toBe(true);
-    expect(copilot?.spawnBaseArgs).toEqual(['copilot']);
-    expect(copilot?.version).toBe('v1.5.0');
-  });
-
-  it('marks copilot unavailable safely when gh probes time out', async () => {
-    const existing = new Set<string>(['/usr/bin/gh']);
-    const runCommand = vi.fn<CommandRunner>(async (): Promise<CommandExecResult> => ({
-      exitCode: 1,
-      stdout: '',
-      stderr: '',
-      timedOut: true,
-    }));
-
-    const providers = await discoverCliProviders({
-      env: { PATH: '/usr/bin' },
-      platform: 'linux',
-      isExecutable: async (p) => existing.has(p),
-      runCommand,
+      copilotProbe: async () => ({ available: false, availableModels: [] }),
     });
 
     const copilot = providers.find((p) => p.id === 'copilot');
     expect(copilot?.available).toBe(false);
+    expect(copilot?.transport).toBe('vscode-lm');
     expect(copilot?.resolvedPath).toBeUndefined();
   });
 
@@ -255,10 +237,12 @@ describe('cliDiscovery — discoverCliProviders & CliDiscoveryService', () => {
       platform: 'win32',
       probeVersion: false,
       isExecutable: async (p) => onlyAgy.has(p),
+      copilotProbe: async () => ({ available: false, availableModels: [] }),
     });
 
     const agyInfo = providersAgy.find((p) => p.id === 'antigravity');
     expect(agyInfo?.available).toBe(true);
+    expect(agyInfo?.transport).toBe('pty');
     expect(agyInfo?.resolvedPath).toBe('C:\\Tools\\agy.exe');
 
     const both = new Set<string>(['C:\\Tools\\agy.exe', 'C:\\Tools\\antigravity.exe']);
@@ -267,6 +251,7 @@ describe('cliDiscovery — discoverCliProviders & CliDiscoveryService', () => {
       platform: 'win32',
       probeVersion: false,
       isExecutable: async (p) => both.has(p),
+      copilotProbe: async () => ({ available: false, availableModels: [] }),
     });
 
     const preferredInfo = providersBoth.find((p) => p.id === 'antigravity');
@@ -274,13 +259,14 @@ describe('cliDiscovery — discoverCliProviders & CliDiscoveryService', () => {
     expect(preferredInfo?.resolvedPath).toBe('C:\\Tools\\antigravity.exe');
   });
 
-  it('reports unavailable CLIs accurately and caches results in CliDiscoveryService', async () => {
+  it('reports unavailable CLIs accurately and caches defensive clones in CliDiscoveryService', async () => {
     const existing = new Set<string>(['/usr/local/bin/claude']);
     const service = new CliDiscoveryService({
       env: { PATH: '/usr/local/bin' },
       platform: 'linux',
       probeVersion: false,
       isExecutable: async (p) => existing.has(p),
+      copilotProbe: async () => ({ available: false, availableModels: [] }),
     });
 
     expect(service.getCached()).toEqual([]);
@@ -296,9 +282,9 @@ describe('cliDiscovery — discoverCliProviders & CliDiscoveryService', () => {
 
     const devin = service.getProvider('devin');
     expect(devin?.available).toBe(false);
+    expect(devin?.transport).toBe('pty');
     expect(devin?.defaultQuickActions.length).toBeGreaterThan(0);
 
-    // Returned snapshots must be defensive clones
     if (devin) {
       devin.available = true;
     }

@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
   ALL_BOT_AVATAR_PRESETS,
-  DEFAULT_BOT_ACCENT_COLORS,
   type BotAvatarPreset,
   type BotCreateInput,
   type BotRuntimeState,
@@ -11,7 +10,7 @@ import {
   type CliProviderId,
   type CliProviderInfo,
 } from '@shared/types';
-import { AVATAR_PRESET_LABELS, BotAvatar } from './BotAvatar';
+import { AVATAR_PRESET_LABELS, BLOB_DEFAULT_COLORS, BotAvatar } from './BotAvatar';
 
 export interface BotManagerModalProps {
   isOpen: boolean;
@@ -27,12 +26,25 @@ export interface BotManagerModalProps {
   onStartBot: (botId: string) => void;
 }
 
-const FLAG_PRESET_SUGGESTIONS: readonly string[] = [
+const BLOB_COLOR_PALETTE: readonly string[] = [
+  '#ff6b1a', // vibrant orange
+  '#ff2d4b', // coral crimson
+  '#16c964', // vivid emerald
+  '#b87a3d', // warm amber bronze
+  '#38bdf8', // sky cyan
+  '#a855f7', // electric violet
+  '#f59e0b', // golden amber
+] as const;
+
+const CLI_FLAG_PRESETS: readonly string[] = [
   '--model sonnet',
   '--dangerously-skip-permissions',
   '--approval-mode suggest',
-  '--explain',
 ];
+
+function isVsCodeLmProvider(provider?: CliProviderInfo): boolean {
+  return provider?.transport === 'vscode-lm' || provider?.id === 'copilot';
+}
 
 function normalizeHandlePreview(raw: string): string {
   const cleaned = raw.trim().replace(/^@+/, '').replace(/\s+/g, '-').toLowerCase();
@@ -58,7 +70,7 @@ export const BotManagerModal: React.FC<BotManagerModalProps> = ({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState<string>('@novo-bot');
   const [avatar, setAvatar] = useState<BotAvatarPreset>('grok-orb');
-  const [accentColor, setAccentColor] = useState<string>(DEFAULT_BOT_ACCENT_COLORS[0]);
+  const [accentColor, setAccentColor] = useState<string>(BLOB_COLOR_PALETTE[0]);
   const [cliProvider, setCliProvider] = useState<CliProviderId | ''>(firstAvailableProviderId);
   const [flags, setFlags] = useState<string>('');
   const [role, setRole] = useState<string>('');
@@ -68,13 +80,15 @@ export const BotManagerModal: React.FC<BotManagerModalProps> = ({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [isScanning, setIsScanning] = useState<boolean>(false);
 
+  const selectedProvider = providers.find((p) => p.id === cliProvider);
+  const selectedIsLm = isVsCodeLmProvider(selectedProvider);
+
   const loadCreateDefaults = () => {
+    const preset = ALL_BOT_AVATAR_PRESETS[sessions.length % ALL_BOT_AVATAR_PRESETS.length];
     setEditingId(null);
     setName('');
-    setAvatar(ALL_BOT_AVATAR_PRESETS[sessions.length % ALL_BOT_AVATAR_PRESETS.length]);
-    setAccentColor(
-      DEFAULT_BOT_ACCENT_COLORS[sessions.length % DEFAULT_BOT_ACCENT_COLORS.length],
-    );
+    setAvatar(preset);
+    setAccentColor(BLOB_DEFAULT_COLORS[preset]);
     setCliProvider(availableProviders[0]?.id ?? '');
     setFlags('');
     setRole('');
@@ -104,7 +118,9 @@ export const BotManagerModal: React.FC<BotManagerModalProps> = ({
     setFormError(
       providerAvailable
         ? null
-        : `O CLI anterior (${found.config.cliProvider}) não foi detectado no PATH. Selecione um CLI disponível.`,
+        : found.config.cliProvider === 'copilot'
+          ? 'A extensão GitHub Copilot Chat não foi detectada no VS Code. Instale-a ou escolha outro provedor disponível.'
+          : `O CLI anterior (${found.config.cliProvider}) não foi detectado no PATH (CMD). Selecione um provedor disponível.`,
     );
   };
 
@@ -154,6 +170,10 @@ export const BotManagerModal: React.FC<BotManagerModalProps> = ({
 
   const handleAppendFlag = (flag: string) => {
     const current = flags.trim();
+    if (selectedIsLm && flag.startsWith('--model ')) {
+      setFlags(flag);
+      return;
+    }
     if (current.includes(flag)) {
       return;
     }
@@ -171,13 +191,13 @@ export const BotManagerModal: React.FC<BotManagerModalProps> = ({
     }
 
     if (!cliProvider) {
-      setFormError('Nenhum CLI disponível selecionado. Instale um dos CLIs suportados e re-escaneie o PATH.');
+      setFormError('Nenhum provedor disponível selecionado. Instale um CLI ou a extensão GitHub Copilot Chat e re-escaneie.');
       return;
     }
 
-    const selectedProvider = providers.find((p) => p.id === cliProvider);
-    if (!selectedProvider || !selectedProvider.available) {
-      setFormError(`O CLI "${cliProvider}" não está instalado no PATH.`);
+    const providerObj = providers.find((p) => p.id === cliProvider);
+    if (!providerObj || !providerObj.available) {
+      setFormError(`O provedor "${cliProvider}" não está disponível.`);
       return;
     }
 
@@ -221,12 +241,18 @@ export const BotManagerModal: React.FC<BotManagerModalProps> = ({
     onClose();
   };
 
+  const flagSuggestions: readonly string[] = selectedIsLm
+    ? (selectedProvider?.availableModels?.slice(0, 4).map((m) => `--model ${m}`) ?? [
+        '--model gpt-4o',
+      ])
+    : CLI_FLAG_PRESETS;
+
   return (
     <div
       className="overlay-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="Descoberta de CLIs e Gerenciador de Bots"
+      aria-label="Provedores Detectados e Gerenciador de Bots"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) {
           onClose();
@@ -237,9 +263,9 @@ export const BotManagerModal: React.FC<BotManagerModalProps> = ({
         {/* Header */}
         <div className="modal-header">
           <div className="modal-title-block">
-            <h2 className="modal-title">CLIs Detectados &amp; Gerenciador de Bots</h2>
+            <h2 className="modal-title">Provedores Detectados &amp; Gerenciador de Bots</h2>
             <p className="modal-subtitle">
-              Apenas CLIs instalados no PATH podem ser usados na criação de novos bots (RF01 / RF03).
+              CLIs nativos via CMD/PTY e GitHub Copilot via extensão oficial do VS Code (`vscode.lm`).
             </p>
           </div>
           <button
@@ -254,11 +280,11 @@ export const BotManagerModal: React.FC<BotManagerModalProps> = ({
         </div>
 
         <div className="modal-body">
-          {/* Section 1: CLI Auto-Discovery (RF01) */}
+          {/* Section 1: CLI & Extension Auto-Discovery (RF01) */}
           <section>
             <div className="section-header-row">
               <h3 className="section-label">
-                CLIs Detectados no Sistema ({availableProviders.length} de {providers.length} disponíveis)
+                Provedores no Sistema ({availableProviders.length} de {providers.length} disponíveis)
               </h3>
               <button
                 type="button"
@@ -281,47 +307,87 @@ export const BotManagerModal: React.FC<BotManagerModalProps> = ({
                     strokeLinejoin="round"
                   />
                 </svg>
-                Re-escanear PATH
+                Re-escanear
               </button>
             </div>
 
             <div className="cli-grid">
-              {providers.map((provider) => (
-                <div
-                  key={provider.id}
-                  className={`cli-card ${provider.available ? 'is-available' : 'is-unavailable'}`}
-                  title={
-                    provider.available
-                      ? `${provider.displayName}\nCaminho: ${provider.resolvedPath ?? provider.spawnCommand ?? ''}${provider.version ? `\nVersão: ${provider.version}` : ''}`
-                      : `Binários procurados no PATH: ${provider.binaryCandidates.join(', ')}`
-                  }
-                >
-                  <div className="cli-card-top">
-                    <span className="cli-card-name">{provider.displayName}</span>
-                    <span
-                      className={`availability-badge ${
-                        provider.available ? 'is-available' : 'is-unavailable'
-                      }`}
-                    >
-                      {provider.available ? 'Disponível' : 'Não instalado'}
-                    </span>
+              {providers.map((provider) => {
+                const isLm = isVsCodeLmProvider(provider);
+                return (
+                  <div
+                    key={provider.id}
+                    className={`cli-card ${provider.available ? 'is-available' : 'is-unavailable'} ${
+                      isLm ? 'is-lm' : ''
+                    }`}
+                    title={
+                      isLm
+                        ? provider.available
+                          ? `${provider.displayName} via Extensão VS Code (${provider.extensionId ?? 'github.copilot-chat'})`
+                          : 'Instale a extensão GitHub Copilot Chat no VS Code para habilitar.'
+                        : provider.available
+                          ? `${provider.displayName}\nCaminho: ${provider.resolvedPath ?? provider.spawnCommand ?? ''}${provider.version ? `\nVersão: ${provider.version}` : ''}`
+                          : `Binários no PATH (CMD): ${provider.binaryCandidates.join(', ')}`
+                    }
+                  >
+                    <div className="cli-card-top">
+                      <span className="cli-card-name">{provider.displayName}</span>
+                      <span
+                        className={`availability-badge ${
+                          provider.available ? 'is-available' : 'is-unavailable'
+                        }`}
+                      >
+                        {provider.available ? 'Disponível' : 'Não instalado'}
+                      </span>
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
+                      <span className={`transport-pill ${isLm ? 'is-lm' : 'is-pty'}`}>
+                        {isLm ? 'Extensão VS Code' : 'CLI Nativo (CMD/PTY)'}
+                      </span>
+                    </div>
+
+                    {isLm ? (
+                      provider.available ? (
+                        provider.availableModels && provider.availableModels.length > 0 ? (
+                          <div className="cli-card-models">
+                            {provider.availableModels.slice(0, 3).map((m) => (
+                              <span key={m} className="model-chip">
+                                {m}
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="cli-card-detail">
+                            {provider.resolvedPath ?? 'vscode://github.copilot-chat'}
+                          </span>
+                        )
+                      ) : (
+                        <span className="cli-card-detail" style={{ whiteSpace: 'normal' }}>
+                          Instale a extensão GitHub Copilot Chat
+                        </span>
+                      )
+                    ) : (
+                      <>
+                        <span className="cli-card-detail">
+                          {provider.available
+                            ? provider.version || provider.resolvedPath || provider.binaryCandidates[0]
+                            : `PATH: ${provider.binaryCandidates.join(' | ')}`}
+                        </span>
+                        {provider.available && provider.resolvedPath && (
+                          <span className="cli-card-detail" style={{ opacity: 0.72 }}>
+                            {provider.resolvedPath}
+                          </span>
+                        )}
+                      </>
+                    )}
                   </div>
-                  <span className="cli-card-detail">
-                    {provider.available
-                      ? provider.version || provider.resolvedPath || provider.binaryCandidates[0]
-                      : `Binário: ${provider.binaryCandidates.join(' | ')}`}
-                  </span>
-                  {provider.available && provider.resolvedPath && (
-                    <span className="cli-card-detail" style={{ opacity: 0.72 }}>
-                      {provider.resolvedPath}
-                    </span>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           </section>
 
-          {/* Section 2: Bots CRUD + Live Grok Avatar Configurator (RF03) */}
+          {/* Section 2: Bots CRUD + Live Organic Blob Configurator (RF03) */}
           <section>
             <div className="section-header-row">
               <h3 className="section-label">
@@ -348,6 +414,7 @@ export const BotManagerModal: React.FC<BotManagerModalProps> = ({
                   sessions.map((session) => {
                     const isSelected = editingId === session.config.id;
                     const confirming = confirmDeleteId === session.config.id;
+                    const prov = providers.find((p) => p.id === session.config.cliProvider);
                     return (
                       <div
                         key={session.config.id}
@@ -358,18 +425,19 @@ export const BotManagerModal: React.FC<BotManagerModalProps> = ({
                           accentColor={session.config.accentColor}
                           state={session.state}
                           size={34}
+                          showStateBadge={false}
                         />
                         <div className="bot-list-item-info">
                           <span className="bot-handle">{session.config.name}</span>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
                             <span className={`cli-badge cli-${session.config.cliProvider}`}>
-                              {session.config.cliProvider}
+                              {isVsCodeLmProvider(prov) ? 'COPILOT EXT' : session.config.cliProvider}
                             </span>
                             <span className="form-hint">{session.config.scope}</span>
                             {!session.cliAvailable && (
                               <span
                                 className="availability-badge is-unavailable"
-                                title="CLI não detectado no PATH"
+                                title="Provedor indisponível"
                               >
                                 Offline
                               </span>
@@ -435,11 +503,8 @@ export const BotManagerModal: React.FC<BotManagerModalProps> = ({
 
               {/* Right Create / Edit Form */}
               <form className="bot-form-card" onSubmit={handleSubmit}>
-                {/* Interactive Grok Bot Live Avatar Preview */}
-                <div
-                  className="avatar-preview-stage"
-                  style={{ '--bot-accent': accentColor } as React.CSSProperties}
-                >
+                {/* Interactive Live Organic Blob Preview */}
+                <div className="avatar-preview-stage">
                   <BotAvatar
                     preset={avatar}
                     accentColor={accentColor}
@@ -451,26 +516,25 @@ export const BotManagerModal: React.FC<BotManagerModalProps> = ({
                           ? 'user'
                           : 'center'
                     }
-                    size={76}
+                    size={70}
                   />
                   <div className="avatar-preview-meta">
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }}>
                       <span className="bot-handle" style={{ fontSize: '14px' }}>
                         {normalizeHandlePreview(name || 'novo-bot')}
                       </span>
                       {cliProvider && (
-                        <span className={`cli-badge cli-${cliProvider}`}>{cliProvider}</span>
+                        <span className={`cli-badge cli-${cliProvider}`}>
+                          {selectedIsLm ? 'COPILOT EXT' : cliProvider}
+                        </span>
                       )}
-                      <span className="form-hint">
-                        {editingId ? 'Editando bot existente' : 'Novo Grok Bot'}
-                      </span>
                     </div>
-                    <div className="preview-state-pills" role="group" aria-label="Prévia de estado do avatar">
+                    <div className="preview-state-pills" role="group" aria-label="Prévia de estado">
                       {(
                         [
-                          { state: 'idle', label: 'Ocioso' },
-                          { state: 'working', label: 'Trabalhando' },
-                          { state: 'waiting_input', label: 'Input ?' },
+                          { state: 'idle', label: 'Online' },
+                          { state: 'working', label: 'Respondendo' },
+                          { state: 'waiting_input', label: 'Aguardando ?' },
                           { state: 'handoff', label: 'Handoff →' },
                         ] as const
                       ).map((item) => (
@@ -525,9 +589,9 @@ export const BotManagerModal: React.FC<BotManagerModalProps> = ({
                   </div>
                 </div>
 
-                {/* Avatar Preset Selector */}
+                {/* Organic Blob Preset Selector */}
                 <div className="form-field">
-                  <span className="form-label">Estilo do Avatar Grok Bot</span>
+                  <span className="form-label">Personagem do Bot</span>
                   <div className="preset-grid">
                     {ALL_BOT_AVATAR_PRESETS.map((preset) => (
                       <button
@@ -540,7 +604,8 @@ export const BotManagerModal: React.FC<BotManagerModalProps> = ({
                           preset={preset}
                           accentColor={accentColor}
                           state="idle"
-                          size={34}
+                          size={32}
+                          showStateBadge={false}
                         />
                         <span>{AVATAR_PRESET_LABELS[preset]}</span>
                       </button>
@@ -548,11 +613,11 @@ export const BotManagerModal: React.FC<BotManagerModalProps> = ({
                   </div>
                 </div>
 
-                {/* Accent Color Swatches */}
+                {/* Vibrant Blob Color Swatches */}
                 <div className="form-field">
-                  <span className="form-label">Cor de Destaque</span>
+                  <span className="form-label">Cor do Personagem</span>
                   <div className="color-swatch-row">
-                    {DEFAULT_BOT_ACCENT_COLORS.map((hex) => (
+                    {BLOB_COLOR_PALETTE.map((hex) => (
                       <button
                         key={hex}
                         type="button"
@@ -569,10 +634,10 @@ export const BotManagerModal: React.FC<BotManagerModalProps> = ({
                       onChange={(e) => setAccentColor(e.target.value)}
                       title="Cor personalizada"
                       style={{
-                        width: 26,
-                        height: 24,
+                        width: 24,
+                        height: 22,
                         padding: 0,
-                        border: '1px solid var(--border-default)',
+                        border: '1px solid var(--border-subtle)',
                         borderRadius: 6,
                         background: 'transparent',
                         cursor: 'pointer',
@@ -581,12 +646,13 @@ export const BotManagerModal: React.FC<BotManagerModalProps> = ({
                   </div>
                 </div>
 
-                {/* CLI Provider Selector (RF01: strictly blocks uninstalled CLIs) */}
+                {/* Provider Selector (RF01: blocks unavailable CLIs / uninstalled Copilot extension) */}
                 <div className="form-field">
-                  <span className="form-label">Provedor CLI (somente detectados no PATH)</span>
+                  <span className="form-label">Provedor (somente disponíveis)</span>
                   <div className="provider-picker-grid">
                     {providers.map((provider) => {
                       const selected = cliProvider === provider.id;
+                      const isLm = isVsCodeLmProvider(provider);
                       return (
                         <button
                           key={provider.id}
@@ -597,11 +663,16 @@ export const BotManagerModal: React.FC<BotManagerModalProps> = ({
                           title={
                             provider.available
                               ? `Selecionar ${provider.displayName}`
-                              : `${provider.displayName} não instalado no PATH (bloqueado por RF01)`
+                              : isLm
+                                ? 'Instale a extensão GitHub Copilot Chat no VS Code'
+                                : `${provider.displayName} não instalado no PATH (bloqueado por RF01)`
                           }
                         >
                           <span className="cli-card-name" style={{ fontSize: '11.5px' }}>
                             {provider.displayName}
+                          </span>
+                          <span className="form-hint">
+                            {isLm ? 'Extensão VS Code' : 'CLI CMD/PTY'}
                           </span>
                           <span
                             className={`availability-badge ${
@@ -616,10 +687,12 @@ export const BotManagerModal: React.FC<BotManagerModalProps> = ({
                   </div>
                 </div>
 
-                {/* Startup Flags */}
+                {/* Flags / Copilot Model Selection */}
                 <div className="form-field">
                   <label className="form-label" htmlFor="bot-flags-input">
-                    Flags de Inicialização (opcionais)
+                    {selectedIsLm
+                      ? 'Modelo preferencial do GitHub Copilot (opcional)'
+                      : 'Flags de Inicialização CMD/PTY (opcionais)'}
                   </label>
                   <input
                     id="bot-flags-input"
@@ -627,10 +700,14 @@ export const BotManagerModal: React.FC<BotManagerModalProps> = ({
                     className="form-input is-mono"
                     value={flags}
                     onChange={(e) => setFlags(e.target.value)}
-                    placeholder="ex.: --model sonnet --dangerously-skip-permissions"
+                    placeholder={
+                      selectedIsLm
+                        ? 'ex.: --model gpt-4o (ou use /model na conversa)'
+                        : 'ex.: --model sonnet --dangerously-skip-permissions'
+                    }
                   />
                   <div className="preview-state-pills">
-                    {FLAG_PRESET_SUGGESTIONS.map((flag) => (
+                    {flagSuggestions.map((flag) => (
                       <button
                         key={flag}
                         type="button"
@@ -666,7 +743,7 @@ export const BotManagerModal: React.FC<BotManagerModalProps> = ({
 
                 {availableProviders.length === 0 && (
                   <div className="form-error-box" role="alert">
-                    Nenhum CLI compatível foi detectado no PATH. Instale Claude Code, Codex, Copilot CLI, Antigravity ou Devin e clique em &ldquo;Re-escanear PATH&rdquo;.
+                    Nenhum provedor disponível. Instale um CLI compatível (Claude, Codex, Antigravity, Devin) no PATH ou a extensão GitHub Copilot Chat no VS Code e clique em &ldquo;Re-escanear&rdquo;.
                   </div>
                 )}
 

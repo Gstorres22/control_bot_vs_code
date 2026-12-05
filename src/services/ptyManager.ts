@@ -11,6 +11,11 @@ import {
   type CliProviderInfo,
 } from '../shared/types';
 import {
+  CopilotLmSession,
+  type CopilotLmAdapter,
+  type CopilotMemoryReaderLike,
+} from './copilotLmSession';
+import {
   loadNodePty,
   type PtyDisposable,
   type PtyLoadResult,
@@ -27,6 +32,16 @@ export interface PtyExitEvent {
   botId: string;
   exitCode: number;
   signal?: number;
+}
+
+export interface SendPromptResult {
+  ok: boolean;
+  session?: BotSessionSnapshot;
+  error?: string;
+  /** True when the prompt was queued until the CLI finishes starting / leaves a startup dialog. */
+  queued?: boolean;
+  /** Interactive prompt currently blocking delivery (e.g. Claude's "trust this folder" dialog). */
+  blockedBy?: string;
 }
 
 export interface BotStoreReadLike {
@@ -48,6 +63,12 @@ export interface PtyManagerOptions {
   botStore: BotStoreReadLike;
   cliDiscovery: CliDiscoveryReadLike;
   getWorkspaceRoot: () => string | undefined;
+  /** Optional MemoryService used by Copilot vscode.lm sessions to inject .memoria/ context */
+  memoryService?: CopilotMemoryReaderLike;
+  /** Optional diagnostic logger (wired to VS Code OutputChannel) */
+  log?: (line: string) => void;
+  /** Injectable Copilot LM adapter for unit tests */
+  copilotLmAdapter?: CopilotLmAdapter;
   /** Injectable node-pty loader (defaults to Electron ABI-safe loadNodePty) */
   ptyLoader?: () => PtyLoadResult;
   /** Debounce window before transitioning working -> idle / waiting_input (default 1500ms) */
@@ -56,6 +77,12 @@ export interface PtyManagerOptions {
   bootstrapDelayMs?: number;
   /** Duration of the directional 'handoff' avatar animation state (default 2500ms) */
   handoffDurationMs?: number;
+  /** Output must be quiet this long before a queued chat prompt is typed into the CLI (default 1200ms) */
+  promptReadyQuietMs?: number;
+  /** Delay between writing the prompt text and the Enter key (default 120ms) */
+  promptSubmitDelayMs?: number;
+  /** If a freshly started CLI prints nothing for this long, queued prompts are sent anyway (default 8000ms) */
+  promptSilentStartMs?: number;
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
   /** Injectable tree terminator for unit testing */
@@ -87,10 +114,19 @@ export interface BotStateTrackerOptions {
 const DEFAULT_WORKING_DEBOUNCE_MS = 1500;
 const DEFAULT_BOOTSTRAP_DELAY_MS = 1800;
 const DEFAULT_HANDOFF_DURATION_MS = 2500;
+const DEFAULT_PROMPT_READY_QUIET_MS = 1200;
+const DEFAULT_PROMPT_SUBMIT_DELAY_MS = 120;
+const DEFAULT_PROMPT_SILENT_START_MS = 8000;
+const MAX_OUTPUT_SINCE_INPUT_CHARS = 4000;
 const MAX_RECENT_OUTPUT_CHARS = 2000;
+const WINDOWS_BLOCKED_SCRIPT_EXTS = ['.ps1', '.psc1', '.psm1', '.psd1'];
 
-// ANSI escape sequence patterns (CSI, OSC, DCS/SOS/PM/APC, 2-byte ESC, C0 controls)
+// ANSI escape sequence patterns (CSI cursor-forward, CSI, OSC, DCS/SOS/PM/APC, 2-byte ESC, C0 controls)
 /* eslint-disable no-control-regex */
+const ANSI_CURSOR_FORWARD_REGEX = /\x1B\[(\d*)C/g;
+// Cursor moves to another row (CUP `H`/`f`, next-line `E`, line-absolute `d`): full-screen TUIs
+// such as Claude Code draw dialogs this way instead of printing `\r\n` between rows.
+const ANSI_CURSOR_ROW_MOVE_REGEX = /\x1B\[[\d;]*[HfEd]/g;
 const ANSI_CSI_REGEX = /\x1B\[[0-?]*[ -/]*[@-~]/g;
 const ANSI_OSC_REGEX = /\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)/g;
 const ANSI_STRING_REGEX = /\x1B[PX^_][\s\S]*?\x1B\\/g;
@@ -101,7 +137,7 @@ const CONTROL_CHARS_REGEX = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g;
 const WAITING_INPUT_PATTERNS: readonly RegExp[] = [
   /(?:\[\s*y\s*\/\s*n\s*\]|\(\s*y\s*\/\s*n\s*\)|\by\/n\b|\byes\/no\b)/i,
   /^(?:.*\b(?:approve|allow)\b.*[\?:]\s*|(?:\[?\d+\]?[.)]\s*)?(?:approve|allow)(?:\s+(?:once|always|all|this|command|tool|edit|edits|action))?)$/i,
-  /\b(?:do you want to|would you like to|want to proceed|proceed\?|continue\?|confirm(?:\s|\?|:|$)|press\s+(?:enter|return|any\s+key)|hit\s+enter|enter\s+to\s+(?:confirm|continue)|accept\s+edits?)\b/i,
+  /\b(?:do you want to|would you like to|want to proceed|proceed\?|continue\?|confirm(?:\s|\?|:|$)|press\s+(?:enter|return|any\s+key)|hit\s+enter|enter\s+to\s+(?:confirm|continue)|accept\s+edits?|do you trust)\b/i,
   /\?\s*›/,
   /^[›❯>]\s*(?:yes|no|allow|approve|1\.\s*(?:yes|allow|approve))/i,
   /\[(?:enter|return)\]\s*(?:to\s+)?(?:confirm|continue|accept|proceed)/i,
@@ -109,7 +145,8 @@ const WAITING_INPUT_PATTERNS: readonly RegExp[] = [
 
 /**
  * Strips ANSI terminal escape sequences and non-printable control characters
- * while preserving readable text and line breaks.
+ * while preserving readable word spacing (converting CSI cursor-forward `\x1b[nC`
+ * emitted by TUI apps like Claude Code / Ink into spaces) and line breaks.
  */
 export function stripAnsi(input: string): string {
   if (!input) {
@@ -117,6 +154,12 @@ export function stripAnsi(input: string): string {
   }
 
   return input
+    .replace(ANSI_CURSOR_FORWARD_REGEX, (_match, rawCount: string) => {
+      const count = rawCount ? Number.parseInt(rawCount, 10) : 1;
+      const clamped = Number.isFinite(count) && count > 0 ? Math.min(count, 4) : 1;
+      return ' '.repeat(clamped);
+    })
+    .replace(ANSI_CURSOR_ROW_MOVE_REGEX, '\n')
     .replace(ANSI_OSC_REGEX, '')
     .replace(ANSI_STRING_REGEX, '')
     .replace(ANSI_CSI_REGEX, '')
@@ -198,7 +241,7 @@ export function parseCliFlags(rawFlags: string): string[] {
 
 /**
  * Inspects recent PTY output (ANSI-stripped) for interactive confirmation / input prompts
- * such as `[y/n]`, `(Y/n)`, `Approve`, `Allow`, `Press Enter`, `Continue?`, `Confirm`, `? ›`.
+ * such as `[y/n]`, `(Y/n)`, `Approve`, `Allow`, `Press Enter`, `Enter to confirm`, `Continue?`, `Confirm`, `? ›`.
  */
 export function detectWaitingInputPrompt(rawOrStrippedText: string): string | undefined {
   const stripped = stripAnsi(rawOrStrippedText);
@@ -220,7 +263,7 @@ export function detectWaitingInputPrompt(rawOrStrippedText: string): string | un
   const tailLines = lines.slice(-8);
   for (let i = tailLines.length - 1; i >= 0; i--) {
     const line = tailLines[i];
-    if (line.length > 240) {
+    if (line.length > 260) {
       continue;
     }
     for (const pattern of WAITING_INPUT_PATTERNS) {
@@ -245,9 +288,17 @@ export function buildBootstrapPrompt(bot: Pick<BotConfig, 'name' | 'role'>): str
   return `[${bot.name}] ${BOOTSTRAP_MEMORY_DIRECTIVE}`;
 }
 
+function resolveWindowsComSpec(env: NodeJS.ProcessEnv): string {
+  const candidate = (env.ComSpec || env.COMSPEC || '').trim();
+  if (candidate && candidate.toLowerCase().endsWith('cmd.exe')) {
+    return candidate;
+  }
+  return 'cmd.exe';
+}
+
 /**
- * Resolves the exact executable + argument vector to pass to node-pty on Windows or POSIX,
- * wrapping `.cmd`/`.bat` via `cmd.exe` and `.ps1` via `powershell.exe` on Windows.
+ * Resolves the exact executable + argument vector to pass to node-pty on Windows (100% CMD-only)
+ * or POSIX. Wraps `.cmd`/`.bat` via `cmd.exe /d /s /c` and rejects blocked `.ps1` scripts cleanly.
  */
 export function resolveSpawnInvocation(
   provider: Pick<CliProviderInfo, 'spawnCommand' | 'resolvedPath' | 'spawnBaseArgs'>,
@@ -264,17 +315,16 @@ export function resolveSpawnInvocation(
 
   if (platform === 'win32') {
     const lower = binary.toLowerCase();
+    if (WINDOWS_BLOCKED_SCRIPT_EXTS.some((ext) => lower.endsWith(ext))) {
+      throw new Error(
+        `Execução de script "${binary}" bloqueada: o Multi-CLI Bot Hub opera em modo 100% CMD (utilize .exe, .cmd ou .bat).`
+      );
+    }
     if (lower.endsWith('.cmd') || lower.endsWith('.bat')) {
-      const comspec = env.ComSpec || env.COMSPEC || 'cmd.exe';
+      const comspec = resolveWindowsComSpec(env);
       return {
         command: comspec,
         args: ['/d', '/s', '/c', binary, ...combinedArgs],
-      };
-    }
-    if (lower.endsWith('.ps1')) {
-      return {
-        command: 'powershell.exe',
-        args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', binary, ...combinedArgs],
       };
     }
   }
@@ -357,6 +407,7 @@ export async function terminateProcessTree(
 export class BotStateTracker {
   private state: BotRuntimeState = 'stopped';
   private alive = false;
+  private streamingBusy = false;
   private lastActivityAt: number;
   private waitingReason?: string;
   private handoffTargetId?: string;
@@ -392,9 +443,14 @@ export class BotStateTracker {
     };
   }
 
+  public getRecentOutput(): string {
+    return this.recentOutput;
+  }
+
   public markStarted(): void {
     this.clearTimers();
     this.alive = true;
+    this.streamingBusy = false;
     this.recentOutput = '';
     this.waitingReason = undefined;
     this.handoffTargetId = undefined;
@@ -403,6 +459,43 @@ export class BotStateTracker {
     this.state = 'idle';
     this.lastActivityAt = this.now();
     this.emitChange();
+  }
+
+  /**
+   * Explicit busy hold used by async streaming providers (e.g. GitHub Copilot vscode.lm)
+   * so the avatar stays `working` while waiting for first token and settles cleanly to `idle`.
+   */
+  public setStreamingBusy(busy: boolean): void {
+    if (!this.alive) {
+      return;
+    }
+
+    this.streamingBusy = busy;
+    this.lastActivityAt = this.now();
+
+    if (busy) {
+      if (this.quietTimer) {
+        clearTimeout(this.quietTimer);
+        this.quietTimer = undefined;
+      }
+      this.waitingReason = undefined;
+      if (!this.handoffTimer && this.state !== 'working') {
+        this.state = 'working';
+        this.emitChange();
+      }
+      return;
+    }
+
+    // Finished streaming turn -> settle promptly to idle unless handoff pulse is active
+    if (this.quietTimer) {
+      clearTimeout(this.quietTimer);
+      this.quietTimer = undefined;
+    }
+    if (!this.handoffTimer && this.state !== 'idle') {
+      this.state = 'idle';
+      this.waitingReason = undefined;
+      this.emitChange();
+    }
   }
 
   public onOutputChunk(rawChunk: string): void {
@@ -430,7 +523,9 @@ export class BotStateTracker {
       this.state = 'working';
     }
 
-    this.scheduleQuietCheck();
+    if (!this.streamingBusy) {
+      this.scheduleQuietCheck();
+    }
 
     if (this.state !== prevState || prevWaiting !== undefined) {
       this.emitChange();
@@ -454,7 +549,9 @@ export class BotStateTracker {
       if (!this.handoffTimer) {
         this.state = 'working';
       }
-      this.scheduleQuietCheck();
+      if (!this.streamingBusy) {
+        this.scheduleQuietCheck();
+      }
       this.emitChange();
     }
   }
@@ -484,7 +581,7 @@ export class BotStateTracker {
 
       if (!this.alive) {
         this.state = this.errorMessage ? 'error' : 'stopped';
-      } else if (this.quietTimer) {
+      } else if (this.streamingBusy || this.quietTimer) {
         this.state = 'working';
       } else {
         const waiting = detectWaitingInputPrompt(this.recentOutput);
@@ -500,6 +597,7 @@ export class BotStateTracker {
   public markExited(exitCode: number, expectedStop = false): void {
     this.clearTimers();
     this.alive = false;
+    this.streamingBusy = false;
     this.recentOutput = '';
     this.waitingReason = undefined;
     this.handoffTargetId = undefined;
@@ -520,6 +618,7 @@ export class BotStateTracker {
   public markStopped(): void {
     this.clearTimers();
     this.alive = false;
+    this.streamingBusy = false;
     this.recentOutput = '';
     this.waitingReason = undefined;
     this.handoffTargetId = undefined;
@@ -533,6 +632,7 @@ export class BotStateTracker {
   public markError(message: string): void {
     this.clearTimers();
     this.alive = false;
+    this.streamingBusy = false;
     this.recentOutput = '';
     this.waitingReason = undefined;
     this.handoffTargetId = undefined;
@@ -554,7 +654,7 @@ export class BotStateTracker {
 
     this.quietTimer = setTimeout(() => {
       this.quietTimer = undefined;
-      if (!this.alive || this.handoffTimer) {
+      if (!this.alive || this.handoffTimer || this.streamingBusy) {
         return;
       }
 
@@ -589,11 +689,23 @@ interface ManagedBotRuntime {
   config: BotConfig;
   tracker: BotStateTracker;
   pty?: PtyProcess;
+  copilotSession?: CopilotLmSession;
+  activeModel?: string;
   ptyDisposables: PtyDisposable[];
   stopRequested: boolean;
   bootstrapSent: boolean;
   bootstrapTimer?: ReturnType<typeof setTimeout>;
   generation: number;
+  /** Chat prompts waiting for the CLI to become ready for input */
+  pendingPrompts: string[];
+  promptFlushTimer?: ReturnType<typeof setTimeout>;
+  /** Timestamp of the latest PTY output chunk (0 = nothing printed yet in this generation) */
+  lastOutputAt: number;
+  /** Raw output printed since the user last typed into the terminal (answering a dialog resets it) */
+  outputSinceInput: string;
+  startedAt: number;
+  /** Last dialog reported as blocking queued prompts (avoids repeated logs) */
+  blockedBy?: string;
 }
 
 function clampDimensions(cols?: number, rows?: number): { cols: number; rows: number } {
@@ -608,11 +720,24 @@ function clampDimensions(cols?: number, rows?: number): { cols: number; rows: nu
   return { cols: safeCols, rows: safeRows };
 }
 
-function resolveWorkingDirectory(workspaceRoot?: string): string {
+/**
+ * VS Code reports Windows workspace paths with a lowercase drive letter (`g:\repo`), while
+ * cmd/PowerShell/Explorer use the canonical uppercase form (`G:\repo`). CLIs that key state
+ * by path — notably Claude Code's per-folder trust — treat them as different folders, so a
+ * folder already trusted from a normal terminal shows the "trust this folder?" dialog again.
+ */
+export function normalizeWindowsDriveLetter(targetPath: string, platform: NodeJS.Platform): string {
+  if (platform !== 'win32') {
+    return targetPath;
+  }
+  return targetPath.replace(/^([a-z]):/, (_m, drive: string) => `${drive.toUpperCase()}:`);
+}
+
+function resolveWorkingDirectory(workspaceRoot: string | undefined, platform: NodeJS.Platform): string {
   if (workspaceRoot) {
     try {
       if (fs.statSync(workspaceRoot).isDirectory()) {
-        return workspaceRoot;
+        return normalizeWindowsDriveLetter(workspaceRoot, platform);
       }
     } catch {
       // Fallback below
@@ -622,18 +747,25 @@ function resolveWorkingDirectory(workspaceRoot?: string): string {
 }
 
 /**
- * Manages native `node-pty` CLI sessions, raw stdout/stdin streaming for xterm.js,
- * automatic bootstrap injection, real-time Grok avatar state classification, and
- * guaranteed zero-orphan process-tree cleanup.
+ * Manages native `node-pty` CLI sessions (100% CMD on Windows) and GitHub Copilot
+ * VS Code Extension (`vscode.lm`) virtual terminal sessions, raw stdout/stdin streaming
+ * for xterm.js, prompt submission, bootstrap injection, real-time Grok avatar state
+ * classification, and guaranteed zero-orphan process-tree cleanup.
  */
 export class PtyManager implements vscode.Disposable {
   private readonly botStore: BotStoreReadLike;
   private readonly cliDiscovery: CliDiscoveryReadLike;
   private readonly getWorkspaceRoot: () => string | undefined;
+  private readonly memoryService?: CopilotMemoryReaderLike;
+  private readonly log?: (line: string) => void;
+  private readonly copilotLmAdapter?: CopilotLmAdapter;
   private readonly ptyLoader: () => PtyLoadResult;
   private readonly workingDebounceMs: number;
   private readonly bootstrapDelayMs: number;
   private readonly handoffDurationMs: number;
+  private readonly promptReadyQuietMs: number;
+  private readonly promptSubmitDelayMs: number;
+  private readonly promptSilentStartMs: number;
   private readonly platform: NodeJS.Platform;
   private readonly env: NodeJS.ProcessEnv;
   private readonly terminateTree: ProcessTreeKiller;
@@ -654,10 +786,16 @@ export class PtyManager implements vscode.Disposable {
     this.botStore = options.botStore;
     this.cliDiscovery = options.cliDiscovery;
     this.getWorkspaceRoot = options.getWorkspaceRoot;
+    this.memoryService = options.memoryService;
+    this.log = options.log;
+    this.copilotLmAdapter = options.copilotLmAdapter;
     this.ptyLoader = options.ptyLoader ?? (() => loadNodePty());
     this.workingDebounceMs = options.workingDebounceMs ?? DEFAULT_WORKING_DEBOUNCE_MS;
     this.bootstrapDelayMs = options.bootstrapDelayMs ?? DEFAULT_BOOTSTRAP_DELAY_MS;
     this.handoffDurationMs = options.handoffDurationMs ?? DEFAULT_HANDOFF_DURATION_MS;
+    this.promptReadyQuietMs = options.promptReadyQuietMs ?? DEFAULT_PROMPT_READY_QUIET_MS;
+    this.promptSubmitDelayMs = options.promptSubmitDelayMs ?? DEFAULT_PROMPT_SUBMIT_DELAY_MS;
+    this.promptSilentStartMs = options.promptSilentStartMs ?? DEFAULT_PROMPT_SILENT_START_MS;
     this.platform = options.platform ?? process.platform;
     this.env = options.env ?? process.env;
     this.terminateTree =
@@ -689,6 +827,10 @@ export class PtyManager implements vscode.Disposable {
       stopRequested: false,
       bootstrapSent: false,
       generation: 0,
+      pendingPrompts: [],
+      lastOutputAt: 0,
+      outputSinceInput: '',
+      startedAt: 0,
     };
 
     this.runtimes.set(config.id, runtime);
@@ -697,17 +839,30 @@ export class PtyManager implements vscode.Disposable {
 
   private buildSnapshot(runtime: ManagedBotRuntime): BotSessionSnapshot {
     const view = runtime.tracker.getView();
+    const pid = runtime.pty && runtime.pty.pid > 0 ? runtime.pty.pid : undefined;
     return {
       config: { ...runtime.config },
       state: view.state,
-      pid: runtime.pty?.pid,
+      pid,
       lastActivityAt: view.lastActivityAt,
       handoffTargetId: view.handoffTargetId,
       handoffTargetName: view.handoffTargetName,
       waitingReason: view.waitingReason,
       errorMessage: view.errorMessage,
       cliAvailable: this.cliDiscovery.isProviderAvailable(runtime.config.cliProvider),
+      activeModel: runtime.activeModel,
     };
+  }
+
+  private emitTerminalDiagnostic(botId: string, message: string): void {
+    if (this.disposed) {
+      return;
+    }
+    const formatted = message.replace(/\r?\n/g, '\r\n');
+    this.dataEmitter.fire({
+      botId,
+      data: `\r\n\x1b[31m[erro]\x1b[0m ${formatted}\r\n`,
+    });
   }
 
   public syncWithStore(): BotSessionSnapshot[] {
@@ -721,6 +876,8 @@ export class PtyManager implements vscode.Disposable {
         if (runtime.pty) {
           const proc = runtime.pty;
           runtime.pty = undefined;
+          runtime.copilotSession = undefined;
+          runtime.activeModel = undefined;
           this.disposePtyListeners(runtime);
           this.trackCleanup(this.invokeTerminateTree(proc));
         }
@@ -784,32 +941,66 @@ export class PtyManager implements vscode.Disposable {
     }
 
     const provider = this.cliDiscovery.getProvider(bot.cliProvider);
+    const isCopilotLm =
+      bot.cliProvider === 'copilot' || provider?.transport === 'vscode-lm';
+
+    if (isCopilotLm) {
+      return this.startCopilotLmBot(bot, runtime, provider, cols, rows);
+    }
+
     if (!provider || !provider.available || !(provider.spawnCommand || provider.resolvedPath)) {
-      runtime.tracker.markError(
-        `CLI "${bot.cliProvider}" não está disponível no PATH. Instale o CLI e re-escaneie para iniciar ${bot.name}.`
-      );
+      const msg = `CLI "${bot.cliProvider}" não está disponível no PATH. Instale o CLI e re-escaneie para iniciar ${bot.name}.`;
+      this.log?.(`[PtyManager] ${msg}`);
+      runtime.tracker.markError(msg);
+      this.emitTerminalDiagnostic(botId, msg);
       return this.buildSnapshot(runtime);
     }
 
     const loadResult = this.ptyLoader();
     if (!loadResult.ok) {
+      this.log?.(`[PtyManager] Falha ao carregar node-pty: ${loadResult.error}`);
       runtime.tracker.markError(loadResult.error);
+      this.emitTerminalDiagnostic(botId, loadResult.error);
+      return this.buildSnapshot(runtime);
+    }
+    this.log?.(
+      `[PtyManager] node-pty carregado (${loadResult.source}: ${loadResult.resolvedPath ?? 'node-pty'}).`
+    );
+
+    const dimensions = clampDimensions(cols, rows);
+    const cwd = resolveWorkingDirectory(this.getWorkspaceRoot(), this.platform);
+
+    let invocation: { command: string; args: string[] };
+    try {
+      invocation = resolveSpawnInvocation(provider, bot.flags, this.platform, this.env);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      this.log?.(`[PtyManager] Erro ao resolver invocação para ${bot.name}: ${msg}`);
+      runtime.tracker.markError(msg);
+      this.emitTerminalDiagnostic(botId, msg);
       return this.buildSnapshot(runtime);
     }
 
-    const dimensions = clampDimensions(cols, rows);
-    const cwd = resolveWorkingDirectory(this.getWorkspaceRoot());
-    const invocation = resolveSpawnInvocation(provider, bot.flags, this.platform, this.env);
     const spawnEnv: Record<string, string | undefined> = {
       ...this.env,
       TERM: 'xterm-256color',
       COLORTERM: 'truecolor',
     };
+    if (this.platform === 'win32') {
+      spawnEnv.ComSpec = resolveWindowsComSpec(this.env);
+      spawnEnv.COMSPEC = spawnEnv.ComSpec;
+    }
 
     const generation = ++runtime.generation;
     runtime.stopRequested = false;
     runtime.bootstrapSent = false;
+    runtime.copilotSession = undefined;
+    runtime.activeModel = undefined;
     this.clearBootstrapTimer(runtime);
+
+    this.log?.(
+      `[PtyManager] Spawning ${bot.name}: "${invocation.command}" ${JSON.stringify(invocation.args)} (cwd: ${cwd})`
+    );
 
     let ptyProcess: PtyProcess;
     try {
@@ -822,13 +1013,18 @@ export class PtyManager implements vscode.Disposable {
       });
     } catch (error) {
       const errMsg = error instanceof Error ? error.message : String(error);
-      runtime.tracker.markError(
-        `Falha ao iniciar PTY para ${bot.name} (${invocation.command}): ${errMsg}`
-      );
+      const msg = `Falha ao iniciar PTY para ${bot.name} (${invocation.command}): ${errMsg}`;
+      this.log?.(`[PtyManager] ${msg}`);
+      runtime.tracker.markError(msg);
+      this.emitTerminalDiagnostic(botId, msg);
       return this.buildSnapshot(runtime);
     }
 
     runtime.pty = ptyProcess;
+    runtime.startedAt = Date.now();
+    runtime.lastOutputAt = 0;
+    runtime.outputSinceInput = '';
+    runtime.blockedBy = undefined;
     runtime.tracker.markStarted();
 
     const dataDisposable = ptyProcess.onData((data) => {
@@ -836,8 +1032,15 @@ export class PtyManager implements vscode.Disposable {
         return;
       }
 
+      runtime.lastOutputAt = Date.now();
+      runtime.outputSinceInput = (runtime.outputSinceInput + data).slice(-MAX_OUTPUT_SINCE_INPUT_CHARS);
       runtime.tracker.onOutputChunk(data);
       this.dataEmitter.fire({ botId, data });
+
+      // Queued chat prompts are delivered only once the CLI output settles
+      if (runtime.pendingPrompts.length > 0) {
+        this.schedulePromptFlush(runtime, generation, this.promptReadyQuietMs);
+      }
 
       // Schedule one-time bootstrap injection once initial CLI banner settles
       if (!runtime.bootstrapSent && this.bootstrapDelayMs >= 0) {
@@ -851,12 +1054,17 @@ export class PtyManager implements vscode.Disposable {
       }
 
       this.clearBootstrapTimer(runtime);
+      this.dropPendingPrompts(runtime, `processo encerrado (exitCode=${exitCode})`);
       this.disposePtyListeners(runtime);
       runtime.pty = undefined;
 
       const wasExpected = runtime.stopRequested;
       runtime.stopRequested = false;
       runtime.tracker.markExited(exitCode, wasExpected);
+
+      this.log?.(
+        `[PtyManager] Processo ${bot.name} encerrado (exitCode=${exitCode}, signal=${signal ?? 'none'}, expected=${wasExpected}).`
+      );
 
       if (!this.disposed) {
         this.exitEmitter.fire({ botId, exitCode, signal });
@@ -878,6 +1086,114 @@ export class PtyManager implements vscode.Disposable {
     return this.buildSnapshot(runtime);
   }
 
+  private async startCopilotLmBot(
+    bot: BotConfig,
+    runtime: ManagedBotRuntime,
+    provider: CliProviderInfo | undefined,
+    cols?: number,
+    rows?: number
+  ): Promise<BotSessionSnapshot> {
+    if (!provider || !provider.available) {
+      const msg =
+        'Extensão GitHub Copilot Chat (github.copilot-chat) não detectada no VS Code. Instale e faça login no GitHub Copilot Chat para iniciar este bot.';
+      this.log?.(`[CopilotLM] ${msg}`);
+      runtime.tracker.markError(msg);
+      this.emitTerminalDiagnostic(bot.id, msg);
+      return this.buildSnapshot(runtime);
+    }
+
+    const dimensions = clampDimensions(cols, rows);
+    const generation = ++runtime.generation;
+    runtime.stopRequested = false;
+    runtime.bootstrapSent = true; // Copilot LM natively loads .memoria/ context
+    this.clearBootstrapTimer(runtime);
+
+    let initBannerDone = false;
+
+    const copilotSession = new CopilotLmSession({
+      bot,
+      cols: dimensions.cols,
+      rows: dimensions.rows,
+      memoryService: this.memoryService,
+      adapter: this.copilotLmAdapter,
+      log: this.log,
+      onModelChange: (modelLabel) => {
+        if (runtime.generation !== generation) {
+          return;
+        }
+        runtime.activeModel = modelLabel;
+        if (!this.disposed && this.runtimes.has(bot.id)) {
+          this.sessionEmitter.fire(this.buildSnapshot(runtime));
+        }
+      },
+      onBusyChange: (busy) => {
+        if (runtime.generation !== generation) {
+          return;
+        }
+        runtime.tracker.setStreamingBusy(busy);
+      },
+    });
+
+    runtime.pty = copilotSession;
+    runtime.copilotSession = copilotSession;
+    runtime.tracker.markStarted();
+
+    const dataDisposable = copilotSession.onData((data) => {
+      if (this.disposed || runtime.generation !== generation) {
+        return;
+      }
+
+      if (initBannerDone) {
+        runtime.tracker.onOutputChunk(data);
+      }
+      this.dataEmitter.fire({ botId: bot.id, data });
+    });
+
+    const exitDisposable = copilotSession.onExit(({ exitCode, signal }) => {
+      if (runtime.generation !== generation) {
+        return;
+      }
+
+      this.disposePtyListeners(runtime);
+      runtime.pty = undefined;
+      runtime.copilotSession = undefined;
+      runtime.activeModel = undefined;
+
+      const wasExpected = runtime.stopRequested;
+      runtime.stopRequested = false;
+      runtime.tracker.markExited(exitCode, wasExpected);
+
+      if (!this.disposed) {
+        this.exitEmitter.fire({ botId: bot.id, exitCode, signal });
+      }
+    });
+
+    runtime.ptyDisposables.push(dataDisposable, exitDisposable);
+
+    try {
+      await copilotSession.initialize();
+      runtime.activeModel = copilotSession.getActiveModel();
+      initBannerDone = true;
+    } catch (error) {
+      const errMsg = error instanceof Error ? error.message : String(error);
+      const msg = `Falha ao inicializar sessão GitHub Copilot (vscode.lm): ${errMsg}`;
+      this.log?.(`[CopilotLM] ${msg}`);
+      this.disposePtyListeners(runtime);
+      runtime.pty = undefined;
+      runtime.copilotSession = undefined;
+      runtime.activeModel = undefined;
+      runtime.tracker.markError(msg);
+      this.emitTerminalDiagnostic(bot.id, msg);
+      return this.buildSnapshot(runtime);
+    }
+
+    const snapshot = this.buildSnapshot(runtime);
+    if (!this.disposed) {
+      this.sessionEmitter.fire(snapshot);
+    }
+    return snapshot;
+  }
+
   public async stopBot(botId: string): Promise<BotSessionSnapshot | undefined> {
     const runtime = this.runtimes.get(botId);
     if (!runtime) {
@@ -885,9 +1201,12 @@ export class PtyManager implements vscode.Disposable {
     }
 
     this.clearBootstrapTimer(runtime);
+    this.dropPendingPrompts(runtime, 'sessão parada');
 
     const proc = runtime.pty;
     if (!proc) {
+      runtime.copilotSession = undefined;
+      runtime.activeModel = undefined;
       runtime.tracker.markStopped();
       return this.buildSnapshot(runtime);
     }
@@ -895,6 +1214,8 @@ export class PtyManager implements vscode.Disposable {
     runtime.stopRequested = true;
     runtime.generation++;
     runtime.pty = undefined;
+    runtime.copilotSession = undefined;
+    runtime.activeModel = undefined;
     this.disposePtyListeners(runtime);
 
     await this.trackCleanup(this.invokeTerminateTree(proc));
@@ -912,6 +1233,216 @@ export class PtyManager implements vscode.Disposable {
     return this.startBot(botId, cols, rows);
   }
 
+  /**
+   * Sends a user chat prompt cleanly to a bot, auto-starting its session if stopped.
+   * Works seamlessly for both native PTY CLIs and GitHub Copilot (`vscode.lm`) sessions.
+   */
+  public async sendPrompt(botId: string, prompt: string): Promise<SendPromptResult> {
+    const cleanPrompt = prompt.trim();
+    if (!cleanPrompt) {
+      return {
+        ok: false,
+        session: this.getSession(botId),
+        error: 'Digite uma mensagem para enviar ao bot.',
+      };
+    }
+
+    const bot = this.botStore.getBot(botId);
+    if (!bot) {
+      return {
+        ok: false,
+        error: `Bot "${botId}" não encontrado.`,
+      };
+    }
+
+    if (!this.isRunning(botId)) {
+      const started = await this.startBot(botId);
+      if (started.state === 'error' || !this.isRunning(botId)) {
+        return {
+          ok: false,
+          session: started,
+          error:
+            started.errorMessage ??
+            `Não foi possível iniciar a sessão de ${bot.name}.`,
+        };
+      }
+    }
+
+    const runtime = this.runtimes.get(botId);
+    if (!runtime?.pty) {
+      return {
+        ok: false,
+        session: this.getSession(botId),
+        error: `Sessão de ${bot.name} não está ativa.`,
+      };
+    }
+
+    // Cancel pending auto-bootstrap when the user explicitly initiates the conversation
+    this.clearBootstrapTimer(runtime);
+
+    if (runtime.copilotSession) {
+      runtime.copilotSession.submitPrompt(cleanPrompt);
+      return {
+        ok: true,
+        session: this.buildSnapshot(runtime),
+      };
+    }
+
+    // Never type straight into a CLI that is still booting or showing a startup dialog
+    // (e.g. Claude's "trust this folder?" whose default answer is "No, exit"): queue the
+    // prompt and deliver it once output settles on a normal input prompt.
+    runtime.pendingPrompts.push(cleanPrompt);
+    const blockedBy = this.getPromptBlocker(runtime);
+    if (blockedBy || !this.isReadyForPrompt(runtime)) {
+      this.schedulePromptFlush(runtime, runtime.generation, this.promptReadyQuietMs);
+      this.log?.(
+        `[PtyManager] Prompt para ${bot.name} na fila (${runtime.pendingPrompts.length})` +
+          (blockedBy ? ` — aguardando resposta ao prompt interativo: "${blockedBy}"` : ' — CLI ainda iniciando')
+      );
+      return {
+        ok: true,
+        queued: true,
+        blockedBy,
+        session: this.buildSnapshot(runtime),
+      };
+    }
+
+    const delivered = this.flushPendingPrompts(runtime);
+    if (!delivered.ok) {
+      return {
+        ok: false,
+        session: this.buildSnapshot(runtime),
+        error: `Falha ao enviar mensagem para ${bot.name}: ${delivered.error}`,
+      };
+    }
+    return {
+      ok: true,
+      session: this.buildSnapshot(runtime),
+    };
+  }
+
+  /** Interactive dialog visible at the end of the CLI output that must not receive chat text. */
+  private getPromptBlocker(runtime: ManagedBotRuntime): string | undefined {
+    if (!runtime.outputSinceInput) {
+      return undefined;
+    }
+    return detectWaitingInputPrompt(runtime.outputSinceInput);
+  }
+
+  /** CLI printed its UI and has been quiet long enough (or stayed silent since start). */
+  private isReadyForPrompt(runtime: ManagedBotRuntime): boolean {
+    const now = Date.now();
+    if (runtime.lastOutputAt === 0) {
+      return now - runtime.startedAt >= this.promptSilentStartMs;
+    }
+    return now - runtime.lastOutputAt >= this.promptReadyQuietMs;
+  }
+
+  private schedulePromptFlush(
+    runtime: ManagedBotRuntime,
+    generation: number,
+    delayMs: number
+  ): void {
+    if (runtime.promptFlushTimer) {
+      clearTimeout(runtime.promptFlushTimer);
+    }
+    runtime.promptFlushTimer = setTimeout(() => {
+      runtime.promptFlushTimer = undefined;
+      if (
+        this.disposed ||
+        runtime.generation !== generation ||
+        !runtime.pty ||
+        runtime.pendingPrompts.length === 0
+      ) {
+        return;
+      }
+
+      const blockedBy = this.getPromptBlocker(runtime);
+      if (blockedBy) {
+        // Wait for the user to answer in the terminal; new output re-schedules this check
+        if (runtime.blockedBy !== blockedBy) {
+          runtime.blockedBy = blockedBy;
+          this.log?.(
+            `[PtyManager] ${runtime.config.name}: ${runtime.pendingPrompts.length} mensagem(ns) aguardando resposta ao prompt interativo "${blockedBy}".`
+          );
+        }
+        return;
+      }
+
+      if (!this.isReadyForPrompt(runtime)) {
+        const waitMs =
+          runtime.lastOutputAt === 0
+            ? runtime.startedAt + this.promptSilentStartMs - Date.now()
+            : runtime.lastOutputAt + this.promptReadyQuietMs - Date.now();
+        this.schedulePromptFlush(runtime, generation, Math.max(50, waitMs));
+        return;
+      }
+
+      const delivered = this.flushPendingPrompts(runtime);
+      if (!delivered.ok) {
+        this.log?.(
+          `[PtyManager] Erro ao enviar mensagens na fila para ${runtime.config.name}: ${delivered.error}`
+        );
+      }
+    }, Math.max(0, delayMs));
+  }
+
+  /**
+   * Types every queued prompt into the PTY. Text and Enter go in separate writes, spaced by
+   * `promptSubmitDelayMs`, so Ink-based TUIs on Windows ConPTY commit the line instead of
+   * treating `text\r` as a single pasted chunk.
+   */
+  private flushPendingPrompts(runtime: ManagedBotRuntime): { ok: boolean; error?: string } {
+    const proc = runtime.pty;
+    if (!proc) {
+      return { ok: false, error: 'sessão não está ativa' };
+    }
+    const prompts = runtime.pendingPrompts.splice(0);
+    runtime.blockedBy = undefined;
+    runtime.outputSinceInput = '';
+    const generation = runtime.generation;
+    let chain = Promise.resolve();
+    try {
+      for (const text of prompts) {
+        chain = chain.then(async () => {
+          if (runtime.generation !== generation || runtime.pty !== proc) {
+            return;
+          }
+          runtime.tracker.onUserInput(`${text}\r`);
+          proc.write(text);
+          await new Promise((resolve) => setTimeout(resolve, this.promptSubmitDelayMs));
+          if (runtime.generation !== generation || runtime.pty !== proc) {
+            return;
+          }
+          proc.write('\r');
+          await new Promise((resolve) => setTimeout(resolve, this.promptSubmitDelayMs));
+        });
+      }
+      chain.catch((error) => {
+        this.log?.(
+          `[PtyManager] Erro ao escrever no PTY de ${runtime.config.name}: ${error instanceof Error ? error.message : String(error)}`
+        );
+      });
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  private dropPendingPrompts(runtime: ManagedBotRuntime, reason: string): void {
+    if (runtime.promptFlushTimer) {
+      clearTimeout(runtime.promptFlushTimer);
+      runtime.promptFlushTimer = undefined;
+    }
+    runtime.blockedBy = undefined;
+    if (runtime.pendingPrompts.length > 0) {
+      this.log?.(
+        `[PtyManager] ${runtime.pendingPrompts.length} mensagem(ns) na fila de ${runtime.config.name} descartada(s): ${reason}.`
+      );
+      runtime.pendingPrompts = [];
+    }
+  }
+
   public write(botId: string, data: string): boolean {
     const runtime = this.runtimes.get(botId);
     if (!runtime?.pty) {
@@ -921,6 +1452,18 @@ export class PtyManager implements vscode.Disposable {
     try {
       runtime.tracker.onUserInput(data);
       runtime.pty.write(data);
+      // Enter / Esc / Ctrl+C answer or dismiss a CLI dialog: from now on only the CLI's new
+      // output decides whether queued chat prompts are still blocked. (xterm's automatic
+      // replies to terminal queries, focus events and arrow keys don't count.)
+      if (data === '\x1b' || data.includes('\r') || data.includes('\x03')) {
+        runtime.outputSinceInput = '';
+        if (runtime.lastOutputAt !== 0) {
+          runtime.lastOutputAt = Date.now();
+        }
+        if (runtime.pendingPrompts.length > 0) {
+          this.schedulePromptFlush(runtime, runtime.generation, this.promptReadyQuietMs);
+        }
+      }
       return true;
     } catch {
       return false;
@@ -948,6 +1491,13 @@ export class PtyManager implements vscode.Disposable {
     }
 
     this.clearBootstrapTimer(runtime);
+
+    if (runtime.copilotSession) {
+      runtime.bootstrapSent = true;
+      runtime.copilotSession.injectBootstrap();
+      return true;
+    }
+
     const prompt = buildBootstrapPrompt(runtime.config);
     try {
       runtime.bootstrapSent = true;
@@ -978,12 +1528,15 @@ export class PtyManager implements vscode.Disposable {
   public async disposeAll(): Promise<void> {
     for (const runtime of this.runtimes.values()) {
       this.clearBootstrapTimer(runtime);
+      this.dropPendingPrompts(runtime, 'encerrando sessões');
 
       const proc = runtime.pty;
       if (proc) {
         runtime.stopRequested = true;
         runtime.generation++;
         runtime.pty = undefined;
+        runtime.copilotSession = undefined;
+        runtime.activeModel = undefined;
         this.disposePtyListeners(runtime);
 
         this.trackCleanup(
@@ -993,6 +1546,8 @@ export class PtyManager implements vscode.Disposable {
           })
         );
       } else {
+        runtime.copilotSession = undefined;
+        runtime.activeModel = undefined;
         runtime.tracker.markStopped();
       }
     }
@@ -1036,10 +1591,21 @@ export class PtyManager implements vscode.Disposable {
         this.disposed ||
         runtime.generation !== generation ||
         runtime.bootstrapSent ||
-        !runtime.pty
+        !runtime.pty ||
+        runtime.copilotSession
       ) {
         return;
       }
+
+      // Guard against colliding with interactive CLI startup modals (e.g. trust/Chrome prompts)
+      const pendingPrompt = detectWaitingInputPrompt(runtime.tracker.getRecentOutput());
+      if (pendingPrompt) {
+        this.log?.(
+          `[PtyManager] Auto-bootstrap adiado para ${runtime.config.name}: prompt interativo detectado ("${pendingPrompt}").`
+        );
+        return;
+      }
+
       this.injectBootstrap(botId);
     }, delayMs);
   }

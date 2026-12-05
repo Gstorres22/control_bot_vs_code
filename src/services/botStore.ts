@@ -300,6 +300,11 @@ export class BotStore implements vscode.Disposable {
       throw new Error(`Provedor CLI desconhecido: "${String(providerId)}".`);
     }
     if (!this.cliDiscovery.isProviderAvailable(providerId)) {
+      if (providerId === 'copilot') {
+        throw new Error(
+          'A extensão GitHub Copilot Chat (github.copilot-chat) não foi detectada no VS Code. Instale e autentique o GitHub Copilot Chat para criar bots Copilot.'
+        );
+      }
       throw new Error(
         `O CLI "${providerId}" não está instalado ou disponível no PATH. Apenas CLIs detectados podem ser usados para criar bots.`
       );

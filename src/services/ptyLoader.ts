@@ -117,9 +117,9 @@ export function getVscodeBundledPtyCandidates(appRoot: string): string[] {
   }
 
   return [
-    path.join(trimmed, 'node_modules.asar.unpacked', 'node-pty'),
-    path.join(trimmed, 'node_modules', 'node-pty'),
     path.join(trimmed, 'node_modules.asar', 'node-pty'),
+    path.join(trimmed, 'node_modules', 'node-pty'),
+    path.join(trimmed, 'node_modules.asar.unpacked', 'node-pty'),
   ];
 }
 

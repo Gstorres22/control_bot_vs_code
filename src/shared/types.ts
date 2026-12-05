@@ -1,6 +1,6 @@
 /**
  * Shared TypeScript contract between the VS Code Extension Host and the Webview UI.
- * All Extension Host services, BotHubPanel, Webview components, and unit tests import from here.
+ * All Extension Host services, Webview controllers, Webview components, and unit tests import from here.
  */
 
 export type CliProviderId = 'claude' | 'codex' | 'copilot' | 'antigravity' | 'devin';
@@ -53,21 +53,29 @@ export const DEFAULT_QUICK_ACTIONS: readonly QuickAction[] = [
   },
 ] as const;
 
+export type CliTransport = 'pty' | 'vscode-lm';
+
 export interface CliProviderInfo {
   id: CliProviderId;
   displayName: string;
   description: string;
-  /** Binary or subcommand candidates searched on PATH (e.g. ['copilot', 'gh copilot']) */
+  /** Transport used to run this provider: native CLI PTY or VS Code Language Model API */
+  transport?: CliTransport;
+  /** VS Code extension ID when transport === 'vscode-lm' (e.g. 'github.copilot-chat') */
+  extensionId?: string;
+  /** Available chat model identifiers/families when transport === 'vscode-lm' */
+  availableModels?: string[];
+  /** Binary or subcommand candidates searched on PATH (empty for 'vscode-lm' providers) */
   binaryCandidates: string[];
-  /** Whether a usable binary/subcommand was detected on the system PATH */
+  /** Whether a usable binary or VS Code extension/LM model was detected */
   available: boolean;
-  /** Resolved executable path on disk when available */
+  /** Resolved executable path on disk (or 'vscode://<extensionId>' for vscode-lm) when available */
   resolvedPath?: string;
   /** Command invoked to spawn the CLI inside node-pty (usually resolvedPath) */
   spawnCommand?: string;
-  /** Leading arguments prepended before user-configured flags (e.g. ['copilot'] for `gh copilot`) */
+  /** Leading arguments prepended before user-configured flags */
   spawnBaseArgs?: string[];
-  /** Optional version string reported by the CLI */
+  /** Optional version or detected model summary string */
   version?: string;
   /** Default Quick Actions surfaced on terminals running this CLI */
   defaultQuickActions: QuickAction[];
@@ -143,8 +151,10 @@ export interface BotSessionSnapshot {
   waitingReason?: string;
   /** Error message when state === 'error' */
   errorMessage?: string;
-  /** Whether the bot's configured CLI provider is currently available on PATH */
+  /** Whether the bot's configured CLI provider or VS Code extension is currently available */
   cliAvailable: boolean;
+  /** Active model label when running a VS Code Language Model session (e.g. 'gpt-4o') */
+  activeModel?: string;
 }
 
 export type HandoffSource = 'user' | 'auto';
@@ -224,11 +234,15 @@ export interface MemorySnapshot {
   updatedAt: number;
 }
 
-export type HubLayoutMode = 'focus' | 'split';
+export type HubLayoutMode = 'focus' | 'stack' | 'split';
+
+export type HubViewMode = 'sidebar' | 'editor';
 
 export interface HubStateSnapshot {
   workspaceName: string;
   workspaceRoot?: string;
+  /** Where the Hub Webview is hosted: VS Code Side Bar ('sidebar') or pop-out Editor tab ('editor') */
+  viewMode?: HubViewMode;
   providers: CliProviderInfo[];
   sessions: BotSessionSnapshot[];
   handoffConfig: HandoffConfig;
@@ -262,6 +276,7 @@ export type WebviewToExtMessage =
   | { type: 'bot:stop'; botId: string }
   | { type: 'bot:restart'; botId: string; cols?: number; rows?: number }
   | { type: 'bot:bootstrap'; botId: string }
+  | { type: 'bot:sendPrompt'; botId: string; prompt: string }
   | { type: 'pty:input'; botId: string; data: string }
   | { type: 'pty:resize'; botId: string; cols: number; rows: number }
   | { type: 'pty:quickAction'; botId: string; actionId?: string; input: string }

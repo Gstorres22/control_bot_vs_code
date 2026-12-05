@@ -6,7 +6,7 @@
   "publisher": "control-bot",
   "license": "MIT",
   "engines": {
-    "vscode": "^1.85.0"
+    "vscode": "^1.90.0"
   },
   "categories": [
     "Other",
@@ -30,7 +30,7 @@
     "onCommand:multiCliBotHub.openHub",
     "onCommand:multiCliBotHub.refreshClis",
     "onCommand:multiCliBotHub.resetHandoffLock",
-    "onView:multiCliBotHub.launcherView"
+    "onView:multiCliBotHub.hubView"
   ],
   "contributes": {
     "commands": [
@@ -41,7 +41,7 @@
       },
       {
         "command": "multiCliBotHub.refreshClis",
-        "title": "Multi-CLI Bot Hub: Re-escanear CLIs no PATH",
+        "title": "Multi-CLI Bot Hub: Re-escanear CLIs e Extensões",
         "icon": "$(refresh)"
       },
       {
@@ -51,33 +51,35 @@
       }
     ],
     "viewsContainers": {
-      "activitybar": [
+      "secondarySidebar": [
         {
           "id": "multiCliBotHub",
           "title": "Multi-CLI Bot Hub",
-          "icon": "$(hubot)"
+          "icon": "resources/bot-hub-icon.svg"
         }
       ]
     },
     "views": {
       "multiCliBotHub": [
         {
-          "id": "multiCliBotHub.launcherView",
-          "name": "Bot Hub"
+          "type": "webview",
+          "id": "multiCliBotHub.hubView",
+          "name": "Multi-CLI Bot Hub"
         }
       ]
     },
     "menus": {
-      "view/title": [
+      "editor/title": [
         {
           "command": "multiCliBotHub.openHub",
-          "when": "view == multiCliBotHub.launcherView",
-          "group": "navigation"
-        },
+          "group": "navigation@100"
+        }
+      ],
+      "view/title": [
         {
           "command": "multiCliBotHub.refreshClis",
-          "when": "view == multiCliBotHub.launcherView",
-          "group": "navigation"
+          "when": "view == multiCliBotHub.hubView",
+          "group": "navigation@1"
         }
       ]
     },
@@ -187,7 +189,7 @@
     "@types/node": "^20.17.0",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
-    "@types/vscode": "^1.85.0",
+    "@types/vscode": "^1.90.0",
     "@vitejs/plugin-react": "^4.3.3",
     "@xterm/addon-fit": "^0.10.0",
     "@xterm/addon-web-links": "^0.11.0",

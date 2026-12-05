@@ -134,11 +134,23 @@ let mock: MockState | null = null;
 
 function createInitialMockProviders(): CliProviderInfo[] {
   const quickActions = DEFAULT_QUICK_ACTIONS.map((a) => ({ ...a }));
+  const copilotQuickActions = [
+    {
+      id: 'model',
+      label: '/model',
+      description: 'Listar ou alternar modelo do GitHub Copilot (vscode.lm)',
+      input: '/model\r',
+      icon: 'sparkle',
+    },
+    ...quickActions.filter((a) => a.id !== 'shift-tab'),
+  ];
+
   return [
     {
       id: 'claude',
       displayName: 'Claude Code',
-      description: 'Anthropic Claude Code CLI nativo no terminal',
+      description: 'Anthropic Claude Code CLI nativo via CMD/PTY',
+      transport: 'pty',
       binaryCandidates: ['claude'],
       available: true,
       resolvedPath: 'C:\\Users\\dev\\.local\\bin\\claude.exe',
@@ -149,7 +161,8 @@ function createInitialMockProviders(): CliProviderInfo[] {
     {
       id: 'codex',
       displayName: 'OpenAI Codex',
-      description: 'OpenAI Codex CLI interativo com edição e diffs',
+      description: 'OpenAI Codex CLI interativo via CMD/PTY',
+      transport: 'pty',
       binaryCandidates: ['codex'],
       available: true,
       resolvedPath: 'C:\\Users\\dev\\AppData\\Roaming\\npm\\codex.cmd',
@@ -159,20 +172,22 @@ function createInitialMockProviders(): CliProviderInfo[] {
     },
     {
       id: 'copilot',
-      displayName: 'GitHub Copilot CLI',
-      description: 'GitHub Copilot CLI via binário direto ou extensão gh copilot',
-      binaryCandidates: ['copilot', 'gh copilot'],
+      displayName: 'GitHub Copilot',
+      description: 'Integração nativa via extensão GitHub Copilot Chat do VS Code (vscode.lm)',
+      transport: 'vscode-lm',
+      extensionId: 'github.copilot-chat',
+      availableModels: ['gpt-4o', 'claude-3.5-sonnet', 'o3-mini'],
+      binaryCandidates: [],
       available: true,
-      resolvedPath: 'C:\\Program Files\\GitHub CLI\\gh.exe',
-      spawnCommand: 'C:\\Program Files\\GitHub CLI\\gh.exe',
-      spawnBaseArgs: ['copilot'],
-      version: 'gh copilot 1.1.4',
-      defaultQuickActions: quickActions,
+      resolvedPath: 'vscode://github.copilot-chat',
+      version: 'Extensão VS Code (gpt-4o, claude-3.5-sonnet, o3-mini)',
+      defaultQuickActions: copilotQuickActions,
     },
     {
       id: 'antigravity',
       displayName: 'Antigravity CLI',
-      description: 'Google Antigravity CLI (antigravity / agy)',
+      description: 'Google Antigravity CLI nativo via CMD/PTY (antigravity / agy)',
+      transport: 'pty',
       binaryCandidates: ['antigravity', 'agy'],
       available: false,
       defaultQuickActions: quickActions,
@@ -180,7 +195,8 @@ function createInitialMockProviders(): CliProviderInfo[] {
     {
       id: 'devin',
       displayName: 'Devin CLI',
-      description: 'Cognition Devin CLI autônomo',
+      description: 'Cognition Devin CLI nativo via CMD/PTY',
+      transport: 'pty',
       binaryCandidates: ['devin'],
       available: false,
       defaultQuickActions: quickActions,
@@ -196,7 +212,7 @@ function createInitialMockSessions(): BotSessionSnapshot[] {
         id: 'bot-arquiteto',
         name: '@arquiteto',
         avatar: 'grok-orb',
-        accentColor: '#38bdf8',
+        accentColor: '#ff6b1a',
         cliProvider: 'claude',
         flags: '--model sonnet',
         role: 'Arquiteto de sistemas: define contratos, revisa arquitetura e delega tarefas curtas.',
@@ -212,7 +228,7 @@ function createInitialMockSessions(): BotSessionSnapshot[] {
         id: 'bot-coder',
         name: '@coder',
         avatar: 'cyber-visor',
-        accentColor: '#a855f7',
+        accentColor: '#ff2d4b',
         cliProvider: 'codex',
         flags: '--approval-mode suggest',
         role: 'Engenheiro de implementação: escreve código limpo, tipado e enxuto.',
@@ -229,16 +245,16 @@ function createInitialMockSessions(): BotSessionSnapshot[] {
         id: 'bot-revisor',
         name: '@revisor',
         avatar: 'neon-fox',
-        accentColor: '#34d399',
+        accentColor: '#16c964',
         cliProvider: 'copilot',
-        flags: '--explain',
+        flags: '--model gpt-4o',
         role: 'Revisor QA e segurança: audita diffs, testes Vitest e cleanup de processos.',
         scope: 'workspace',
       },
       state: 'idle',
-      pid: 18604,
       lastActivityAt: now - 18000,
       cliAvailable: true,
+      activeModel: 'gpt-4o',
     },
   ];
 }
@@ -258,7 +274,7 @@ function formatAnsiBox(
   subtitlePlain?: string,
   subtitleAnsi?: string,
 ): string[] {
-  const innerWidth = 38;
+  const innerWidth = 36;
   const bar = '─'.repeat(innerWidth + 2);
   const padLine = (plain: string, ansi: string) => {
     const pad = Math.max(0, innerWidth - plain.length);
@@ -282,8 +298,8 @@ function buildInitialAnsiBanner(session: BotSessionSnapshot): string {
       '38;5;39',
       'Claude Code v1.0.32 · @arquiteto',
       '\x1b[1;37mClaude Code v1.0.32\x1b[0m \x1b[90m·\x1b[0m \x1b[36m@arquiteto\x1b[0m',
-      'flags: --model sonnet',
-      '\x1b[90mflags: --model sonnet\x1b[0m',
+      'CMD/PTY · --model sonnet',
+      '\x1b[90mCMD/PTY · --model sonnet\x1b[0m',
     );
     return [
       ...box,
@@ -292,7 +308,7 @@ function buildInitialAnsiBanner(session: BotSessionSnapshot): string {
       '\x1b[32m✓\x1b[0m Lido \x1b[36m.memoria/contexto_geral.md\x1b[0m',
       '\x1b[32m✓\x1b[0m Validado \x1b[36msrc/shared/types.ts\x1b[0m',
       '\x1b[38;5;39m⠋\x1b[0m Auditando Trava de Turnos (2/2)...',
-      '\x1b[90m  ↳ Dica: "@coder revisar handoff"\x1b[0m',
+      '\x1b[90m  ↳ Use a barra abaixo ou digite aqui.\x1b[0m',
       '',
       '\x1b[1;36mclaude ❯\x1b[0m ',
     ].join('\r\n');
@@ -303,8 +319,8 @@ function buildInitialAnsiBanner(session: BotSessionSnapshot): string {
       '38;5;141',
       'OpenAI Codex v0.18.0 · @coder',
       '\x1b[1;37mOpenAI Codex v0.18.0\x1b[0m \x1b[90m·\x1b[0m \x1b[35m@coder\x1b[0m',
-      'flags: --approval-mode suggest',
-      '\x1b[90mflags: --approval-mode suggest\x1b[0m',
+      'CMD/PTY · --approval-mode suggest',
+      '\x1b[90mCMD/PTY · --approval-mode suggest\x1b[0m',
     );
     return [
       ...box,
@@ -320,23 +336,41 @@ function buildInitialAnsiBanner(session: BotSessionSnapshot): string {
     ].join('\r\n');
   }
 
-  const label = config.name.slice(0, 16);
+  if (config.cliProvider === 'copilot') {
+    const label = config.name.slice(0, 14);
+    const activeModel = session.activeModel || 'gpt-4o';
+    const box = formatAnsiBox(
+      '38;5;48',
+      `Copilot (Ext VS Code) · ${label}`,
+      `\x1b[1;37mCopilot (Ext VS Code)\x1b[0m \x1b[90m·\x1b[0m \x1b[32m${label}\x1b[0m`,
+      `vscode.lm · modelo: ${activeModel}`,
+      `\x1b[90mvscode.lm · modelo: ${activeModel}\x1b[0m`,
+    );
+    return [
+      ...box,
+      '\x1b[90m[bootstrap] .memoria/ carregada\x1b[0m',
+      '',
+      '\x1b[32m✓\x1b[0m Conectado via \x1b[36mvscode.lm\x1b[0m (sem CLI)',
+      '\x1b[32m✓\x1b[0m Comandos: \x1b[36m/model\x1b[0m · \x1b[36m/plan\x1b[0m · \x1b[36m/clear\x1b[0m',
+      '\x1b[90mPronto para conversar ou revisar.\x1b[0m',
+      '',
+      '\x1b[1;32mcopilot (ext) ❯\x1b[0m ',
+    ].join('\r\n');
+  }
+
+  const label = config.name.slice(0, 18);
   const box = formatAnsiBox(
-    '38;5;48',
-    `GitHub Copilot CLI · ${label}`,
-    `\x1b[1;37mGitHub Copilot CLI\x1b[0m \x1b[90m·\x1b[0m \x1b[32m${label}\x1b[0m`,
-    'via gh copilot (--explain)',
-    '\x1b[90mvia gh copilot (--explain)\x1b[0m',
+    '38;5;39',
+    `${config.cliProvider.toUpperCase()} · ${label}`,
+    `\x1b[1;37m${config.cliProvider.toUpperCase()}\x1b[0m \x1b[90m·\x1b[0m \x1b[36m${label}\x1b[0m`,
+    'CMD/PTY nativo ativo',
+    '\x1b[90mCMD/PTY nativo ativo\x1b[0m',
   );
   return [
     ...box,
     '\x1b[90m[bootstrap] .memoria/ carregada\x1b[0m',
     '',
-    '\x1b[32m✓\x1b[0m \x1b[36m.git/info/exclude\x1b[0m protege .memoria/',
-    '\x1b[32m✓\x1b[0m \x1b[36mnode-pty\x1b[0m externalizado no esbuild',
-    '\x1b[90mAguardando próximo handoff...\x1b[0m',
-    '',
-    '\x1b[1;32mcopilot ❯\x1b[0m ',
+    getPromptForBot(config),
   ].join('\r\n');
 }
 
@@ -347,7 +381,7 @@ function getPromptForBot(bot: BotConfig): string {
     case 'codex':
       return '\x1b[1;35mcodex ❯\x1b[0m ';
     case 'copilot':
-      return '\x1b[1;32mcopilot ❯\x1b[0m ';
+      return '\x1b[1;32mcopilot (ext) ❯\x1b[0m ';
     case 'antigravity':
       return '\x1b[1;34magy ❯\x1b[0m ';
     case 'devin':
@@ -379,6 +413,7 @@ function initStandaloneMockHost(): void {
     hub: {
       workspaceName: 'control_bot_vs_code',
       workspaceRoot: 'G:\\Meu Drive\\03.git_desktop\\control_bot_vs_code',
+      viewMode: typeof window !== 'undefined' && window.innerWidth <= 680 ? 'sidebar' : 'editor',
       providers,
       sessions,
       handoffConfig: { ...DEFAULT_HANDOFF_CONFIG },
@@ -396,15 +431,11 @@ function initStandaloneMockHost(): void {
         contextoGeral: [
           '# Contexto Geral — Multi-CLI Bot Hub',
           '',
-          '## Arquitetura Ativa',
-          '- Extension Host em TypeScript + esbuild (`node-pty` externalizado).',
-          '- Webview React + Vite + `@xterm/xterm` nativo (sem parsing de chat).',
+          '## Arquitetura Ativa (Fase 2)',
+          '- Side Bar nativa (`WebviewViewProvider`) com layout Foco / Empilhado / Lado a Lado.',
+          '- 100% CMD no Windows (zero PowerShell) para CLIs nativos PTY.',
+          '- GitHub Copilot exclusivamente via extensão VS Code (`vscode.lm`).',
           '- Memória local em `.memoria/` protegida via `.git/info/exclude`.',
-          '',
-          '## Regras de Colaboração',
-          '- Ler este arquivo antes de agir.',
-          '- Registrar conclusões concisas em `.memoria/handoffs.log`.',
-          '- Respeitar Trava de Turnos (máx. 2 handoffs automáticos encadeados).',
         ].join('\n'),
         handoffsLog: [
           '# Handoffs Log (Mais recentes abaixo)',
@@ -414,10 +445,9 @@ function initStandaloneMockHost(): void {
         pendencias: [
           '# Pendências',
           '',
-          '- [x] Auto-discovery de CLIs no PATH (Windows + POSIX)',
-          '- [x] Avatares Grok Bot reativos a idle / working / waiting_input / handoff',
+          '- [x] Auto-discovery CMD-only + Copilot via Extensão VS Code (`vscode.lm`)',
+          '- [x] Layout Side-Chat com barra de prompt direto no bot',
           '- [ ] Aprovar patch de `@coder` em `src/services/handoffEngine.ts`',
-          '- [ ] Executar suíte Vitest completa após build',
         ].join('\n'),
       },
     },
@@ -442,13 +472,21 @@ function normalizeHandle(raw: string): string {
 }
 
 function emitSessionUpdate(session: BotSessionSnapshot): void {
-  emitToWebview({ type: 'bot:sessionUpdate', session: { ...session, config: { ...session.config } } });
+  emitToWebview({
+    type: 'bot:sessionUpdate',
+    session: { ...session, config: { ...session.config } },
+  });
 }
 
 function setMockBotState(
   botId: string,
   state: BotRuntimeState,
-  extras?: Partial<Pick<BotSessionSnapshot, 'handoffTargetId' | 'handoffTargetName' | 'waitingReason' | 'errorMessage' | 'pid'>>,
+  extras?: Partial<
+    Pick<
+      BotSessionSnapshot,
+      'handoffTargetId' | 'handoffTargetName' | 'waitingReason' | 'errorMessage' | 'pid' | 'activeModel'
+    >
+  >,
 ): BotSessionSnapshot | undefined {
   if (!mock) {
     return undefined;
@@ -465,6 +503,9 @@ function setMockBotState(
   session.errorMessage = extras?.errorMessage;
   if (extras && 'pid' in extras) {
     session.pid = extras.pid;
+  }
+  if (extras && 'activeModel' in extras) {
+    session.activeModel = extras.activeModel;
   }
   emitSessionUpdate(session);
   return session;
@@ -574,7 +615,6 @@ function executeMockHandoffDelivery(
   };
   mock.hub.recentHandoffs = [event, ...mock.hub.recentHandoffs].slice(0, 20);
 
-  // Append to .memoria/handoffs.log
   const logLine = `[${formatTimeStamp(event.timestamp)}] ${event.fromBotName} -> ${event.toBotName}: ${event.action}`;
   mock.hub.memory = {
     ...mock.hub.memory,
@@ -583,7 +623,6 @@ function executeMockHandoffDelivery(
   };
   emitToWebview({ type: 'memory:update', memory: { ...mock.hub.memory } });
 
-  // Trigger animated handoff look-toward state on source bot
   if (sourceBot) {
     const prevTimer = mock.handoffTimers[sourceBot.config.id];
     if (prevTimer) {
@@ -591,6 +630,7 @@ function executeMockHandoffDelivery(
     }
     setMockBotState(sourceBot.config.id, 'handoff', {
       pid: sourceBot.pid,
+      activeModel: sourceBot.activeModel,
       handoffTargetId: target.config.id,
       handoffTargetName: target.config.name,
     });
@@ -598,26 +638,34 @@ function executeMockHandoffDelivery(
       if (mock) {
         const current = mock.hub.sessions.find((s) => s.config.id === sourceBot.config.id);
         if (current && current.state === 'handoff') {
-          setMockBotState(sourceBot.config.id, 'idle', { pid: current.pid });
+          setMockBotState(sourceBot.config.id, 'idle', {
+            pid: current.pid,
+            activeModel: current.activeModel,
+          });
         }
       }
     }, 3400);
   }
 
-  // Auto-start target if stopped
   if (target.state === 'stopped') {
-    const pid = ++mock.nextPid;
-    setMockBotState(target.config.id, 'working', { pid });
+    const isLm = target.config.cliProvider === 'copilot';
+    const pid = isLm ? undefined : ++mock.nextPid;
+    setMockBotState(target.config.id, 'working', {
+      pid,
+      activeModel: isLm ? (target.activeModel ?? 'gpt-4o') : undefined,
+    });
     emitToWebview({
       type: 'pty:data',
       botId: target.config.id,
-      data: `\r\n\x1b[90m[hub] Auto-iniciando ${target.config.name} (PID ${pid})...\x1b[0m\r\n`,
+      data: `\r\n\x1b[90m[hub] Auto-iniciando ${target.config.name}...\x1b[0m\r\n`,
     });
   } else {
-    setMockBotState(target.config.id, 'working', { pid: target.pid });
+    setMockBotState(target.config.id, 'working', {
+      pid: target.pid,
+      activeModel: target.activeModel,
+    });
   }
 
-  // Write laconic command into target xterm
   emitToWebview({
     type: 'pty:data',
     botId: target.config.id,
@@ -640,9 +688,12 @@ function executeMockHandoffDelivery(
           `\x1b[90m[memoria] .memoria/handoffs.log atualizado.\x1b[0m\r\n` +
           getPromptForBot(currentTarget.config),
       });
-      setMockBotState(target.config.id, 'idle', { pid: currentTarget.pid });
+      setMockBotState(target.config.id, 'idle', {
+        pid: currentTarget.pid,
+        activeModel: currentTarget.activeModel,
+      });
     }
-  }, 2200);
+  }, 2000);
 
   emitToWebview({
     type: 'handoff:event',
@@ -660,19 +711,17 @@ function handleMockPtyInput(botId: string, data: string): void {
     return;
   }
 
-  // Ctrl+C
   if (data === '\x03') {
     mock.lineBuffers[botId] = '';
     emitToWebview({
       type: 'pty:data',
       botId,
-      data: '^C\r\n\x1b[33m[SIGINT] Execução interrompida.\x1b[0m\r\n' + getPromptForBot(session.config),
+      data: '^C\r\n\x1b[33m[Cancelado] Execução interrompida.\x1b[0m\r\n' + getPromptForBot(session.config),
     });
-    setMockBotState(botId, 'idle', { pid: session.pid });
+    setMockBotState(botId, 'idle', { pid: session.pid, activeModel: session.activeModel });
     return;
   }
 
-  // Shift+Tab mode toggle
   if (data === '\x1b[Z') {
     emitToWebview({
       type: 'pty:data',
@@ -684,7 +733,6 @@ function handleMockPtyInput(botId: string, data: string): void {
     return;
   }
 
-  // Waiting input y/n handling
   if (session.state === 'waiting_input' && (data.toLowerCase() === 'y' || data.toLowerCase() === 'n')) {
     const approved = data.toLowerCase() === 'y';
     emitToWebview({
@@ -697,24 +745,23 @@ function handleMockPtyInput(botId: string, data: string): void {
           : '\x1b[33m✕ Patch cancelado pelo usuário.\x1b[0m\r\n') +
         getPromptForBot(session.config),
     });
-    setMockBotState(botId, 'working', { pid: session.pid });
+    setMockBotState(botId, 'working', { pid: session.pid, activeModel: session.activeModel });
     window.setTimeout(() => {
       if (mock) {
-        setMockBotState(botId, 'idle', { pid: session.pid });
+        setMockBotState(botId, 'idle', { pid: session.pid, activeModel: session.activeModel });
       }
-    }, 900);
+    }, 800);
     return;
   }
 
-  // Handle full quick-action strings ending in \r
   if (data.length > 1 && data.endsWith('\r')) {
     const cmd = data.slice(0, -1).trim();
     mock.lineBuffers[botId] = '';
+    emitToWebview({ type: 'pty:data', botId, data: `${cmd}\r\n` });
     processMockCommandLine(session, cmd);
     return;
   }
 
-  // Interactive character-by-character typing
   for (const ch of data) {
     if (ch === '\r' || ch === '\n') {
       const cmd = (mock.lineBuffers[botId] ?? '').trim();
@@ -751,29 +798,50 @@ function processMockCommandLine(session: BotSessionSnapshot, cmd: string): void 
       botId,
       data: '\x1b[90m[sessão limpa]\x1b[0m\r\n' + getPromptForBot(session.config),
     });
-    setMockBotState(botId, 'idle', { pid: session.pid });
+    setMockBotState(botId, 'idle', { pid: session.pid, activeModel: session.activeModel });
+    return;
+  }
+
+  if (cmd.startsWith('/model') && session.config.cliProvider === 'copilot') {
+    const models = ['gpt-4o', 'claude-3.5-sonnet', 'o3-mini'];
+    const requested = cmd.slice('/model'.length).trim();
+    if (requested && models.includes(requested)) {
+      setMockBotState(botId, 'idle', { activeModel: requested });
+      emitToWebview({
+        type: 'pty:data',
+        botId,
+        data: `\x1b[32m✓\x1b[0m Modelo Copilot alternado para \x1b[36m${requested}\x1b[0m (vscode.lm)\r\n` + getPromptForBot(session.config),
+      });
+    } else {
+      emitToWebview({
+        type: 'pty:data',
+        botId,
+        data:
+          `\x1b[36mModelos Copilot (Extensão VS Code):\x1b[0m ${models.join(', ')}\r\n` +
+          `\x1b[90mAtivo: ${session.activeModel ?? 'gpt-4o'} · Use /model <nome>\x1b[0m\r\n` +
+          getPromptForBot(session.config),
+      });
+    }
     return;
   }
 
   if (cmd === '/plan') {
-    setMockBotState(botId, 'working', { pid: session.pid });
+    setMockBotState(botId, 'working', { pid: session.pid, activeModel: session.activeModel });
     emitToWebview({
       type: 'pty:data',
       botId,
       data:
-        '\x1b[36m/plan\x1b[0m\r\n' +
         '\x1b[38;5;39m◆ Modo de Planejamento ativado.\x1b[0m Lendo \x1b[36m.memoria/contexto_geral.md\x1b[0m...\r\n' +
         getPromptForBot(session.config),
     });
     window.setTimeout(() => {
       if (mock) {
-        setMockBotState(botId, 'idle', { pid: session.pid });
+        setMockBotState(botId, 'idle', { pid: session.pid, activeModel: session.activeModel });
       }
-    }, 1100);
+    }, 900);
     return;
   }
 
-  // Detect @botName handoff pattern in preview mode
   const handoffMatch = /^(?:HANDOFF\s+)?(@[a-zA-Z0-9_-]+)[:\s]+(.+)$/i.exec(cmd);
   if (handoffMatch && mock.hub.handoffConfig.autoDetectInPty) {
     const [, targetHandle, action] = handoffMatch;
@@ -793,11 +861,15 @@ function processMockCommandLine(session: BotSessionSnapshot, cmd: string): void 
     }
   }
 
-  setMockBotState(botId, 'working', { pid: session.pid });
+  setMockBotState(botId, 'working', { pid: session.pid, activeModel: session.activeModel });
+  const transportTag =
+    session.config.cliProvider === 'copilot'
+      ? `\x1b[32m[vscode.lm:${session.activeModel ?? 'gpt-4o'}]\x1b[0m`
+      : `\x1b[36m[${session.config.cliProvider}]\x1b[0m`;
   emitToWebview({
     type: 'pty:data',
     botId,
-    data: `\x1b[90mExecutando "${cmd}"...\x1b[0m\r\n`,
+    data: `${transportTag} \x1b[90mProcessando "${cmd}"...\x1b[0m\r\n`,
   });
 
   window.setTimeout(() => {
@@ -807,10 +879,12 @@ function processMockCommandLine(session: BotSessionSnapshot, cmd: string): void 
     emitToWebview({
       type: 'pty:data',
       botId,
-      data: `\x1b[32m✓\x1b[0m Resposta concluída para: \x1b[37m${cmd}\x1b[0m\r\n` + getPromptForBot(session.config),
+      data:
+        `\x1b[32m✓\x1b[0m ${session.config.name}: resposta concluída para "\x1b[37m${cmd}\x1b[0m".\r\n` +
+        getPromptForBot(session.config),
     });
-    setMockBotState(botId, 'idle', { pid: session.pid });
-  }, 900);
+    setMockBotState(botId, 'idle', { pid: session.pid, activeModel: session.activeModel });
+  }, 850);
 }
 
 function handleMockMessage(message: WebviewToExtMessage): void {
@@ -858,7 +932,7 @@ function handleMockMessage(message: WebviewToExtMessage): void {
         emitToWebview({
           type: 'ui:notification',
           level: 'info',
-          message: `PATH re-escaneado: ${count}/${mock.hub.providers.length} CLIs disponíveis.`,
+          message: `Provedores re-escaneados: ${count}/${mock.hub.providers.length} disponíveis.`,
         });
       }, 280);
       break;
@@ -870,7 +944,7 @@ function handleMockMessage(message: WebviewToExtMessage): void {
         emitToWebview({
           type: 'ui:notification',
           level: 'error',
-          message: `CLI "${message.bot.cliProvider}" não está instalado no PATH.`,
+          message: `Provedor "${message.bot.cliProvider}" não está disponível.`,
         });
         return;
       }
@@ -884,6 +958,7 @@ function handleMockMessage(message: WebviewToExtMessage): void {
         return;
       }
       const id = message.bot.id || `bot-${Date.now()}`;
+      const isCopilot = message.bot.cliProvider === 'copilot';
       const newSession: BotSessionSnapshot = {
         config: {
           ...message.bot,
@@ -891,7 +966,8 @@ function handleMockMessage(message: WebviewToExtMessage): void {
           name: handle,
         },
         state: 'idle',
-        pid: ++mock.nextPid,
+        pid: isCopilot ? undefined : ++mock.nextPid,
+        activeModel: isCopilot ? (provider.availableModels?.[0] ?? 'gpt-4o') : undefined,
         lastActivityAt: Date.now(),
         cliAvailable: true,
       };
@@ -926,7 +1002,7 @@ function handleMockMessage(message: WebviewToExtMessage): void {
           emitToWebview({
             type: 'ui:notification',
             level: 'error',
-            message: `CLI "${message.bot.cliProvider}" não está disponível.`,
+            message: `Provedor "${message.bot.cliProvider}" não está disponível.`,
           });
           return;
         }
@@ -984,8 +1060,12 @@ function handleMockMessage(message: WebviewToExtMessage): void {
       if (!session) {
         return;
       }
-      const pid = ++mock.nextPid;
-      setMockBotState(message.botId, 'idle', { pid });
+      const isCopilot = session.config.cliProvider === 'copilot';
+      const pid = isCopilot ? undefined : ++mock.nextPid;
+      setMockBotState(message.botId, 'idle', {
+        pid,
+        activeModel: isCopilot ? (session.activeModel ?? 'gpt-4o') : undefined,
+      });
       emitToWebview({
         type: 'pty:data',
         botId: message.botId,
@@ -999,11 +1079,11 @@ function handleMockMessage(message: WebviewToExtMessage): void {
       if (!session) {
         return;
       }
-      setMockBotState(message.botId, 'stopped', { pid: undefined });
+      setMockBotState(message.botId, 'stopped', { pid: undefined, activeModel: session.activeModel });
       emitToWebview({
         type: 'pty:data',
         botId: message.botId,
-        data: '\r\n\x1b[90m[hub] Sessão PTY encerrada com limpeza de processos.\x1b[0m\r\n',
+        data: '\r\n\x1b[90m[hub] Sessão encerrada com limpeza de processos.\x1b[0m\r\n',
       });
       emitToWebview({ type: 'pty:exit', botId: message.botId, exitCode: 0 });
       break;
@@ -1014,9 +1094,13 @@ function handleMockMessage(message: WebviewToExtMessage): void {
       if (!session) {
         return;
       }
-      const pid = ++mock.nextPid;
+      const isCopilot = session.config.cliProvider === 'copilot';
+      const pid = isCopilot ? undefined : ++mock.nextPid;
       emitToWebview({ type: 'pty:clear', botId: message.botId });
-      setMockBotState(message.botId, 'idle', { pid });
+      setMockBotState(message.botId, 'idle', {
+        pid,
+        activeModel: isCopilot ? (session.activeModel ?? 'gpt-4o') : undefined,
+      });
       emitToWebview({
         type: 'pty:data',
         botId: message.botId,
@@ -1046,6 +1130,42 @@ function handleMockMessage(message: WebviewToExtMessage): void {
       break;
     }
 
+    case 'bot:sendPrompt': {
+      const session = mock.hub.sessions.find((s) => s.config.id === message.botId);
+      const prompt = message.prompt.trim();
+      if (!session || !prompt) {
+        return;
+      }
+      if (!session.cliAvailable) {
+        emitToWebview({
+          type: 'ui:notification',
+          level: 'error',
+          message: `Provedor "${session.config.cliProvider}" não disponível.`,
+        });
+        return;
+      }
+      const isCopilot = session.config.cliProvider === 'copilot';
+      if (session.state === 'stopped' || session.state === 'error') {
+        const pid = isCopilot ? undefined : ++mock.nextPid;
+        setMockBotState(message.botId, 'working', {
+          pid,
+          activeModel: isCopilot ? (session.activeModel ?? 'gpt-4o') : undefined,
+        });
+        emitToWebview({
+          type: 'pty:data',
+          botId: message.botId,
+          data: '\r\n' + buildInitialAnsiBanner(session),
+        });
+      }
+      emitToWebview({
+        type: 'pty:data',
+        botId: message.botId,
+        data: isCopilot ? `${prompt}\r\n` : `\r\n\x1b[1;38;5;208m● Você:\x1b[0m ${prompt}\r\n`,
+      });
+      processMockCommandLine(session, prompt);
+      break;
+    }
+
     case 'pty:input':
       handleMockPtyInput(message.botId, message.data);
       break;
@@ -1055,7 +1175,6 @@ function handleMockMessage(message: WebviewToExtMessage): void {
       break;
 
     case 'pty:resize':
-      // No-op in standalone preview
       break;
 
     case 'handoff:dispatch':
@@ -1213,12 +1332,14 @@ export function cyclePreviewBotState(botId: string): void {
   const order: BotRuntimeState[] = ['idle', 'working', 'waiting_input', 'handoff', 'error', 'stopped'];
   const next = order[(order.indexOf(session.state) + 1) % order.length];
   const target = mock.hub.sessions.find((s) => s.config.id !== botId);
+  const isCopilot = session.config.cliProvider === 'copilot';
   setMockBotState(botId, next, {
-    pid: next === 'stopped' ? undefined : (session.pid ?? ++mock.nextPid),
+    pid: next === 'stopped' || isCopilot ? undefined : (session.pid ?? ++mock.nextPid),
+    activeModel: isCopilot ? (session.activeModel ?? 'gpt-4o') : undefined,
     handoffTargetId: next === 'handoff' ? target?.config.id : undefined,
     handoffTargetName: next === 'handoff' ? target?.config.name : undefined,
     waitingReason: next === 'waiting_input' ? 'Permitir execução de comando no workspace? [y/n]' : undefined,
-    errorMessage: next === 'error' ? 'Falha simulada ao iniciar PTY (teste visual).' : undefined,
+    errorMessage: next === 'error' ? 'Falha simulada ao iniciar sessão (teste visual).' : undefined,
   });
 }
 
@@ -1232,9 +1353,14 @@ export function togglePreviewProviderAvailability(providerId: CliProviderId): vo
   }
   provider.available = !provider.available;
   if (provider.available && !provider.resolvedPath) {
-    provider.resolvedPath = `C:\\Users\\dev\\.local\\bin\\${provider.binaryCandidates[0]}.exe`;
-    provider.spawnCommand = provider.resolvedPath;
-    provider.version = '1.0.0-preview';
+    if (provider.transport === 'vscode-lm') {
+      provider.resolvedPath = `vscode://${provider.extensionId ?? 'github.copilot-chat'}`;
+      provider.version = 'Extensão VS Code (gpt-4o)';
+    } else {
+      provider.resolvedPath = `C:\\Users\\dev\\.local\\bin\\${provider.binaryCandidates[0] ?? provider.id}.exe`;
+      provider.spawnCommand = provider.resolvedPath;
+      provider.version = '1.0.0-preview';
+    }
   }
   mock.hub.sessions.forEach((s) => {
     if (s.config.cliProvider === providerId) {

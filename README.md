@@ -1,44 +1,44 @@
 # Multi-CLI Bot Hub — Extensão VS Code
 
-![VS Code](https://img.shields.io/badge/VS%20Code-%5E1.85.0-007ACC?style=flat-square&logo=visualstudiocode)
+![VS Code](https://img.shields.io/badge/VS%20Code-%5E1.90.0-007ACC?style=flat-square&logo=visualstudiocode)
 ![Node.js](https://img.shields.io/badge/Node.js-20%2B%20LTS-339933?style=flat-square&logo=nodedotjs)
+![Windows CMD](https://img.shields.io/badge/Windows-100%25%20CMD%20(Zero%20PowerShell)-1f2937?style=flat-square&logo=windowsterminal)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.6-3178C6?style=flat-square&logo=typescript)
-![Vitest](https://img.shields.io/badge/Vitest-47%2F47%20passing-6E9F18?style=flat-square&logo=vitest)
+![Tests](https://img.shields.io/badge/Testes-52%20Vitest%20%2B%206%20VS%20Code%20Electron-6E9F18?style=flat-square&logo=vitest)
 ![License](https://img.shields.io/badge/Licen%C3%A7a-MIT-slate?style=flat-square)
 
-**Multi-CLI Bot Hub** é um orquestrador visual estilo **Grok Bot** para múltiplos agentes de linha de comando dentro do Visual Studio Code. Em vez de reescrever ou fazer parsing frágil da saída de cada ferramenta em bolhas de chat, a extensão executa cada CLI real em um terminal **PTY nativo (`node-pty` + `@xterm/xterm`)**, coordena o contexto compartilhado via arquivos em **`.memoria/`** (invisíveis ao Git) e gerencia delegações entre agentes por meio de um **Protocolo de Handoff Lacônico** protegido por **Trava de Turnos**.
+**Multi-CLI Bot Hub** é um orquestrador visual de múltiplos bots agênticos acoplado diretamente à **Barra Lateral Direita (Secondary Side Bar)** do Visual Studio Code — deixando o **Explorer à esquerda** e o **Editor de Código no centro** totalmente livres enquanto você conversa com seus agentes na lateral direita.
+
+- **CLIs nativos via PTY real (100% CMD no Windows, zero PowerShell)**: executa `claude`, `codex`, `antigravity`/`agy` e `devin` dentro de terminais `node-pty` + `@xterm/xterm` sem parsing frágil de chat.
+- **GitHub Copilot exclusivamente via Extensão do VS Code (`vscode.lm`)**: usa a API oficial de Language Models da extensão `github.copilot-chat` (sem depender de `gh copilot` CLI), com streaming ao vivo dentro do mesmo terminal interativo.
+- **Memória Compartilhada `.memoria/` (invisível ao Git)** + **Protocolo de Handoff Lacônico** com **Trava de Turnos** configurável.
 
 ---
 
 ## Visão Geral Visual
 
-### Palco Grok Bot & Grade Lado a Lado (Split Grid)
-Múltiplos agentes CLI rodando simultaneamente em terminais nativos `xterm.js`, com avatares animados reagindo em tempo real ao estado de cada sessão (`working`, `waiting_input`, `idle`) e barra de **Quick Actions** injetadas diretamente no `stdin`.
+### Dock na Barra Lateral Direita (`Secondary Side Bar`) & Roster Expansível
+Rail vertical minimalista (`58px`) com avatares orgânicos animados reagindo ao estado de cada bot, terminal `xterm.js` em altura total e barra inferior arredondada (`Mensagem para @bot...`) que auto-inicia sessões paradas e envia prompts com um Enter.
 
-![Palco Grok Bot em Grade Lado a Lado com terminais xterm.js](docs/screenshots/01_split_grid_stage.png)
+| Barra Lateral Direita (`460px` — Rail Colapsado) | Roster Expansível (`⊞` — Busca & Agrupamento por Estado) |
+| :---: | :---: |
+| ![Dock direito 460px com rail vertical de avatares e composer](docs/screenshots/p2_01_sidebar_460_rail.png) | ![Roster expandido com busca e avatares orgânicos animados](docs/screenshots/p2_02_sidebar_460_roster.png) |
 
-### Handoff Direcional Animado entre Bots
-Ao disparar um handoff de `@arquiteto` para `@coder`, o avatar de origem vira o olhar na direção do bot destino, um feixe direcional animado conecta os dois agentes no palco e o comando curto de 1 linha é injetado no terminal destino.
+### Handoff Lacônico, Trava de Turnos & Gaveta `.memoria/`
+Divisor inline de handoff (`⚡ Handoff de @arquiteto → @coder`), banner interativo da **Trava de Turnos** (`Aprovar + Continuar` / `Resetar Trava`) e inspetor/editor ao vivo de `.memoria/` com proteção `.git/info/exclude`.
 
-![Feixe direcional animado de handoff entre @arquiteto e @coder](docs/screenshots/02_handoff_beam.png)
-
-### Modo Foco & Banner da Trava de Turnos
-Alternância instantânea para o **Modo Foco** (um terminal ampliado mantendo as demais sessões montadas em memória) e alerta da **Trava de Turnos** bloqueando o 3º handoff encadeado automático até aprovação explícita (`Aprovar + Continuar`) ou reset (`Resetar Trava`).
-
-![Modo Foco com alerta da Trava de Turnos e controles de aprovação](docs/screenshots/03_focus_mode_turnlock.png)
+| Handoff Inline & Banner da Trava de Turnos (`460px`) | Gaveta `.memoria/` Adaptada à Barra Lateral (`460px`) |
+| :---: | :---: |
+| ![Barra lateral com divisor de handoff e banner da Trava de Turnos](docs/screenshots/p2_03_sidebar_460_handoff_turnlock.png) | ![Gaveta lateral .memoria/ com selo git exclude](docs/screenshots/p2_06_sidebar_460_memory_drawer.png) |
 
 <details>
-<summary><strong>Ver mais capturas: Gerenciador de Bots (Auto-Discovery de CLIs) e Gaveta <code>.memoria/</code></strong></summary>
+<summary><strong>Ver mais capturas: Modo Grade Ampla (<code>1280px</code>) e Gerenciador de Bots com Copilot <code>Extensão VS Code</code></strong></summary>
 
-#### Descoberta Automática de CLIs no PATH & Configurador de Bots (RF01 + RF03)
-Exibe quais CLIs estão disponíveis na máquina (`Disponível` com caminho/versão vs. `Não instalado`), impedindo a criação de bots para ferramentas ausentes, junto ao preview ao vivo dos 5 avatares estilo Grok Bot.
+#### Grade Lado a Lado (`split`) em Janela Ampla ou Aba Pop-out
+![Grade ampla com Claude, Codex e Copilot Ext lado a lado](docs/screenshots/p2_04_wide_1280_split.png)
 
-![Modal de Gerenciamento de Bots e Descoberta de CLIs](docs/screenshots/04_bot_manager_modal.png)
-
-#### Inspetor & Editor Vivo de `.memoria/` (RF04)
-Gaveta deslizante para visualizar e editar `contexto_geral.md`, `handoffs.log` e `pendencias.md` com indicador de proteção em `.git/info/exclude` e botão para abrir diretamente no editor do VS Code.
-
-![Gaveta lateral .memoria/ com proteção Git exclude e editor inline](docs/screenshots/05_memory_drawer.png)
+#### Gerenciador de Bots & Descoberta de Provedores (CLIs CMD/PTY + Copilot `Extensão VS Code`)
+![Modal de Gerenciamento de Bots destacando GitHub Copilot via Extensão VS Code](docs/screenshots/p2_05_bot_manager_copilot_ext.png)
 
 </details>
 
@@ -48,115 +48,109 @@ Gaveta deslizante para visualizar e editar `contexto_geral.md`, `handoffs.log` e
 
 ### Arquitetura
 
-A extensão separa estritamente a camada de sistema operacional/processos (**Extension Host**, Node.js) da interface visual (**Webview**, React + `xterm.js`), comunicando-se exclusivamente por um contrato tipado em [`src/shared/types.ts`](src/shared/types.ts) (`ExtToWebviewMessage` e `WebviewToExtMessage`).
+A extensão separa estritamente a camada de processo/VS Code API (**Extension Host**, Node.js/Electron) da interface visual (**Webview**, React + `@xterm/xterm`), trocando mensagens tipadas via [`src/shared/types.ts`](src/shared/types.ts) (`ExtToWebviewMessage` / `WebviewToExtMessage`).
 
 ```mermaid
 flowchart LR
-    subgraph VSCode["VS Code Extension Host (Node.js)"]
-        EXT["extension.ts<br/>Comandos, Sidebar & Lifecycle"]
-        PANEL["BotHubPanel.ts<br/>WebviewPanel + CSP + Roteador"]
-        DISC["CliDiscoveryService<br/>Scan PATH (RF01)"]
+    subgraph VSCode["VS Code Extension Host (Node.js / Electron)"]
+        EXT["extension.ts<br/>Secondary Side Bar, Comandos & Status Bar"]
+        VIEW["BotHubViewProvider (Secondary Side Bar)<br/>+ BotHubPanel (Pop-out opcional)"]
+        CTRL["BotHubController<br/>Roteador CSP + PtyReplayBuffer (64KB/bot)"]
+        DISC["CliDiscoveryService<br/>PATH CMD/POSIX + vscode.lm Probe (RF01)"]
         STORE["BotStore<br/>CRUD Workspace/Global (RF03)"]
         MEM["MemoryService<br/>.memoria/ + FileWatcher (RF04)"]
         PTYM["PtyManager + PtyLoader<br/>node-pty + State Machine (RF02/RF06)"]
+        CPLM["CopilotLmSession<br/>Terminal Virtual vscode.lm"]
         HOFF["HandoffEngine<br/>Protocolo Lacônico + Trava (RF05)"]
     end
 
-    subgraph Webview["Webview UI (React + @xterm/xterm)"]
-        STAGE["BotStageHeader + BotAvatar<br/>5 Avatares Grok & Feixe Handoff"]
-        TERM["TerminalCard<br/>xterm.js Nativo + Quick Actions"]
-        HBAR["HandoffBar + Turn Lock"]
+    subgraph Webview["Webview UI — Barra Lateral Direita (React + xterm.js)"]
+        RAIL["BotRail + BotAvatar<br/>Rail 58px / Roster + 5 Blobs Animados"]
+        STAGE["BotStageHeader + HandoffBar<br/>Pill Central, Divisor Handoff & Trava"]
+        TERM["TerminalCard<br/>xterm.js Nativo + Quick Actions + Composer"]
         MODALS["BotManagerModal & MemoryDrawer"]
     end
 
-    subgraph OS["Sistema Operacional & Workspace"]
-        CLIS["CLIs Nativos<br/>claude · codex · copilot/gh · antigravity/agy · devin"]
+    subgraph Runtime["Execução Real & Workspace"]
+        CLIS["CLIs Nativos (CMD/PTY)<br/>claude · codex · antigravity/agy · devin"]
+        VSLM["Extensão GitHub Copilot Chat<br/>vscode.lm.selectChatModels"]
         DIR[".memoria/<br/>contexto_geral.md · handoffs.log · pendencias.md"]
         GIT[".git/info/exclude<br/>Invisível ao Git"]
     end
 
-    EXT --> PANEL
-    PANEL <-->|"postMessage (tipos compartilhados)"| STAGE
-    PANEL <-->|"pty:data / pty:input / pty:resize"| TERM
-    PANEL <--> HBAR
-    PANEL <--> MODALS
+    EXT --> VIEW --> CTRL
+    CTRL <-->|"postMessage (tipos compartilhados)"| RAIL
+    CTRL <--> STAGE
+    CTRL <-->|"pty:data / bot:sendPrompt / pty:input / pty:resize"| TERM
+    CTRL <--> MODALS
 
-    PANEL --> DISC
-    PANEL --> STORE
-    PANEL --> MEM
-    PANEL --> PTYM
-    PANEL --> HOFF
+    CTRL --> DISC
+    CTRL --> STORE
+    CTRL --> MEM
+    CTRL --> PTYM
+    CTRL --> HOFF
 
     HOFF --> PTYM
     HOFF --> MEM
-    PTYM <-->|"node-pty (stdin/stdout brutos)"| CLIS
+    PTYM <-->|"node-pty (cmd.exe / binário nativo)"| CLIS
+    PTYM --> CPLM <-->|"Streaming response.text"| VSLM
     MEM <--> DIR
     MEM --> GIT
 ```
 
 ### Principais Mecanismos (RF01–RF06)
 
-#### 1. Auto-Discovery de CLIs no `PATH` (RF01 — `src/services/cliDiscovery.ts`)
-Na ativação da extensão (e sob demanda via **Re-escanear PATH**), o serviço inspeciona o `PATH` do sistema operacional (suportando `.exe`, `.cmd`, `.bat`, `.com` e `.ps1` no Windows, além de binários executáveis em macOS/Linux) com timeout de 2s por sonda para nunca travar a UI:
+#### 1. Dock Nativo na Barra Lateral Direita (`Secondary Side Bar`)
+- Registrado em [`package.json`](package.json) diretamente sob `contributes.viewsContainers.secondarySidebar` (`id: "multiCliBotHub"`, view `multiCliBotHub.hubView`), o Hub abre naturalmente no **lado direito do VS Code**, preservando o Explorer na esquerda e o Editor de Código no centro.
+- O comando `multiCliBotHub.openHub` foca `multiCliBotHub.hubView.focus` (nunca abre aba central por padrão). Caso queira abrir em aba do editor manualmente, existe o comando opt-in `multiCliBotHub.openInEditor`.
+- Um `PtyReplayBuffer` (`64 KB` por bot) em [`src/webview/BotHubController.ts`](src/webview/BotHubController.ts) mantém a saída recente em memória para que arrastar o painel entre barras laterais ou alternar visibilidade nunca perca o conteúdo do terminal.
 
-| Provedor (`cliProvider`) | Exibição | Candidatos verificados no `PATH` | Observações |
+#### 2. Auto-Discovery de CLIs (100% CMD) & GitHub Copilot via Extensão VS Code (RF01 — `src/services/cliDiscovery.ts`)
+O motor de descoberta suporta dois transportes distintos (`transport: 'pty' | 'vscode-lm'`):
+
+| Provedor (`cliProvider`) | Exibição | Transporte | Detecção |
 | --- | --- | --- | --- |
-| `claude` | Claude Code | `claude` | Binário direto |
-| `codex` | OpenAI Codex CLI | `codex` | Binário direto |
-| `copilot` | GitHub Copilot CLI | `copilot`, `gh copilot` | Detecta `copilot` standalone ou extensão via `gh extension list` / `gh copilot --help` |
-| `antigravity` | Google Antigravity CLI | `antigravity`, `agy` | Prefere `antigravity`, faz fallback para `agy` |
-| `devin` | Devin CLI | `devin` | Binário direto |
+| `claude` | Claude Code | `pty` (`CLI Nativo (CMD/PTY)`) | `claude` no `PATH` |
+| `codex` | OpenAI Codex CLI | `pty` (`CLI Nativo (CMD/PTY)`) | `codex` no `PATH` |
+| `antigravity` | Google Antigravity CLI | `pty` (`CLI Nativo (CMD/PTY)`) | `antigravity` (fallback `agy`) no `PATH` |
+| `devin` | Devin CLI | `pty` (`CLI Nativo (CMD/PTY)`) | `devin` no `PATH` |
+| `copilot` | GitHub Copilot | `vscode-lm` (`Extensão VS Code`) | Extensão `github.copilot-chat` / `github.copilot` + `vscode.lm.selectChatModels({ vendor: 'copilot' })` (zero busca por CLI no `PATH`) |
 
-- Somente CLIs detectados como **Disponível** podem ser selecionados ao criar um novo bot.
-- Bots salvos anteriormente cujo CLI seja desinstalado depois continuam visíveis na lista (marcados como indisponíveis) para não perder sua configuração.
+- **100% CMD no Windows (Zero PowerShell)**: extensões `.ps1`/`.psc1`/`.psm1`/`.psd1` são filtradas e ignoradas na resolução do `PATH` (aceitando apenas `.exe`, `.cmd`, `.bat`, `.com`), e todas as chamadas de sonda/spawn usam binário direto ou `cmd.exe /d /s /c`.
+- Novos bots só podem ser criados para provedores detectados como **Disponível**; alterações nas extensões do VS Code disparam re-detecção automática via `vscode.extensions.onDidChange`.
 
-#### 2. Embed Nativo PTY & Quick Actions (RF02 — `src/services/ptyManager.ts` + `TerminalCard.tsx`)
-- **Zero parsing de chat**: o `stdout`/`stderr` bruto do CLI via `node-pty` (`TERM=xterm-256color`, `COLORTERM=truecolor`) vai direto para `@xterm/xterm` com `@xterm/addon-fit` e `@xterm/addon-web-links`. Menus TUI, cores ANSI, seletores interativos e diffs funcionam exatamente como no terminal nativo.
-- **Execução segura no Windows**: arquivos `.cmd`/`.bat` são encapsulados automaticamente via `cmd.exe /d /s /c` e scripts `.ps1` via `powershell.exe -NoProfile -ExecutionPolicy Bypass -File`.
-- **Quick Actions**: botões no cabeçalho de cada terminal injetam sequências cruas diretamente no `stdin` do PTY:
-  - `/plan` (`"/plan\r"`) — alterna/inicia modo de planejamento
-  - `Shift+Tab` (`"\x1b[Z"`) — alterna modos nativos (ex.: Auto-Accept / Plan)
-  - `/clear` (`"/clear\r"`) — limpa o contexto da sessão CLI
-  - `Ctrl+C` (`"\x03"`) — envia `SIGINT` para interromper a ação atual
-  - `Bootstrap` — re-injeta a diretiva de papel (`role`) + `.memoria/` na sessão ativa
-- **`retainContextWhenHidden: true`**: trocar de aba no VS Code ou alternar entre **Modo Foco** e **Grade Lado a Lado** preserva os terminais e o scrollback vivos.
+#### 3. Conversa Sem Atrito: Terminal PTY Nativo + Composer Inferior + Sessão `vscode.lm` (RF02 — `ptyManager.ts` & `copilotLmSession.ts`)
+- **CLIs Nativos (`node-pty` + `@xterm/xterm`)**: `stdout`/`stderr` crus com `TERM=xterm-256color`, `COLORTERM=truecolor`, `COMSPEC=cmd.exe` no Windows (`.cmd`/`.bat` via `cmd.exe /d /s /c`; `.ps1` rejeitado explicitamente), `ResizeObserver` protegido contra larguras ocultas (`clientWidth > 16 && clientHeight > 16`) e clique-para-focar.
+- **Proteção contra modais de inicialização TUI**: `stripAnsi()` expande sequências CSI de avanço de cursor (`\x1b[nC`) para espaços reais (evitando colapsar textos como `Enter to confirm` em CLIs baseados em Ink, como o Claude Code) e impede que o bootstrap automático colida com prompts interativos iniciais (`waiting_input`).
+- **GitHub Copilot via Extensão (`src/services/copilotLmSession.ts`)**: terminal virtual compatível com `PtyProcess` conectado a `vscode.lm.selectChatModels({ vendor: 'copilot' })`, com:
+  - Prompt `copilot (ext) > `, edição de linha local, streaming ao vivo de `response.text` e cancelamento via `Ctrl+C` (`vscode.CancellationTokenSource`).
+  - Comandos nativos `/model` (lista/troca modelos; honra `--model <família>` em `flags`), `/plan`, `Shift+Tab`, `/clear`, `/bootstrap` e `/help`.
+  - Tratamento claro de `vscode.LanguageModelError` (autenticação, consentimento ou cota) impresso diretamente no terminal.
+- **Composer Inferior (`bot:sendPrompt`)**: digitar na barra arredondada `Mensagem para @bot...` e pressionar **Enter** inicia automaticamente o bot caso esteja parado e envia a mensagem de forma limpa para o PTY ou para o Copilot LM — mantendo 100% de digitação direta dentro do `xterm.js` (setas, `[y/n]`, `Shift+Tab`, `Ctrl+C`).
+- **Quick Actions**: `/plan`, `Shift+Tab` (`\x1b[Z`), `/clear`, `Ctrl+C` (`\x03`) e `Bootstrap` injetados diretamente na sessão ativa.
 
-#### 3. Perfis de Bots & Avatares Estilo Grok Bot (RF03 & RF06 — `src/services/botStore.ts` + `BotAvatar.tsx`)
-- Cada bot possui um handle único normalizado (sempre com `@`, ex.: `@arquiteto`, `@coder`, `@revisor`), cor de destaque (`accentColor`), provedor CLI, `flags` de inicialização (com parsing de aspas preservando barras invertidas no Windows), `role` comportamental e escopo (`workspace` ou `global`).
-- **5 presets de avatares SVG animados**: `grok-orb`, `cyber-visor`, `neon-fox`, `pixel-core` e `astro-bot`.
-- **Classificador de estado em tempo real (`BotStateTracker`)**:
-  - `working`: chunks ativos chegando no PTY (janela debounce padrão de 1,5s) — olhos varrendo e barras de telemetria animadas.
-  - `waiting_input`: pausa de saída combinada com padrões interativos ANSI-stripped (`[y/n]`, `(Y/n)`, `Approve`, `Allow`, `Press Enter`, `Continue?`, `Confirm`, `? ›`, etc.) — olhos arregalados + alerta âmbar `?`.
-  - `idle`: processo vivo e ocioso — respiração suave e piscar natural.
-  - `handoff`: pulso direcional (~2,5s) ao delegar para outro bot — cabeça/olhar viram em direção ao bot destino com feixe luminoso conectando os cards no palco.
-  - `stopped` / `error`: estado adormecido ou alerta vermelho com diagnóstico.
+#### 4. Perfis de Bots, Avatares Orgânicos & Estados Reativos (RF03 & RF06 — `botStore.ts`, `BotAvatar.tsx`, `BotRail.tsx`)
+- Handles únicos normalizados com `@` (`@arquiteto`, `@coder`, `@revisor`), 5 avatares orgânicos animados (`grok-orb`, `cyber-visor`, `neon-fox`, `pixel-core`, `astro-bot`), cor de destaque, flags de inicialização, `role` comportamental e escopo `workspace` ou `global`.
+- **6 estados em tempo real**: `working` (varredura ativa / streaming), `waiting_input` (alerta âmbar `?` em `[y/n]`, `Approve`, `Allow`, `Enter to confirm`, `? ›`), `idle` (respiração suave e piscar natural), `handoff` (olhar/inclinação direcional + divisor inline), `stopped` e `error` (diagnóstico impresso no terminal e no card com botão **Tentar Novamente**).
+- **3 modos de layout (`HubLayoutMode`)**: `focus` (padrão ideal na barra lateral direita), `stack` (empilhado verticalmente) e `split` (lado a lado para painéis largos).
 
-#### 4. Memória Compartilhada `.memoria/` Invisível ao Git (RF04 — `src/services/memoryService.ts`)
-- Ao abrir um workspace (com `multiCliBotHub.autoInitializeMemoria: true`), cria de forma idempotente (usando flag `wx`, **nunca sobrescrevendo arquivos existentes**):
-  - `.memoria/contexto_geral.md` — objetivo atual, arquitetura, convenções e decisões
-  - `.memoria/handoffs.log` — trilha cronológica compacta das delegações
-  - `.memoria/pendencias.md` — checklist de tarefas abertas e bloqueios
-- **Proteção invisível ao Git**: adiciona `.memoria/` automaticamente em `.git/info/exclude` (suportando tanto diretórios `.git/` padrão quanto Git worktrees/submodules via `gitdir:` e `commondir`, sem falhar em pastas fora de repositórios Git).
-- **Bootstrap automático e sob demanda**: após o banner inicial do CLI estabilizar (~1,8s), injeta a diretiva combinando o `role` do bot com:
+#### 5. Memória Compartilhada `.memoria/` Invisível ao Git (RF04 — `src/services/memoryService.ts`)
+- Cria de forma idempotente (flag `wx`, sem sobrescrever arquivos existentes):
+  - `.memoria/contexto_geral.md`
+  - `.memoria/handoffs.log`
+  - `.memoria/pendencias.md`
+- Registra `.memoria/` automaticamente em `.git/info/exclude` (suportando repositórios padrão e Git worktrees/submodules via `gitdir:` e `commondir`, com segurança fora de repositórios Git).
+- Diretiva de bootstrap injetada automaticamente (quando a sessão está pronta e fora de modais de confirmação) ou sob demanda pelo botão **Bootstrap**:
   > `Leia .memoria/contexto_geral.md antes de agir e atualize .memoria/handoffs.log ao concluir, sem verbosidade.`
-- Um `FileSystemWatcher` monitora `.memoria/**/*` e sincroniza alterações externas ao vivo com a gaveta lateral do Webview.
 
-#### 5. Protocolo de Handoff Lacônico & Trava de Turnos (RF05 — `src/services/handoffEngine.ts`)
-- **Zero conversa fiada (economia de tokens)**: toda delegação gera apenas uma linha objetiva injetada no `stdin` do bot destino:
+#### 6. Protocolo de Handoff Lacônico, Trava de Turnos & Limpeza de Processos (RF05 + Seção 4)
+- **Delegação lacônica de 1 linha**:
   ```text
   [Handoff de @arquiteto] Leia .memoria/handoffs.log e execute: implementar validação JWT no middleware. Atualize .memoria/handoffs.log ao concluir, sem verbosidade.
   ```
-- **Dois gatilhos**:
-  1. **Manual (barra inferior `HandoffBar`)**: o usuário escolhe origem (`Usuário` ou `@bot`), destino (`@target`) e ação em 1 linha. Handoffs manuais sempre resetam o contador da trava para `0`.
-  2. **Automático via saída PTY (`autoDetectHandoffs`)**: analisa linhas completas (sem códigos ANSI) procurando diretivas explícitas como `@coder implementar rota /health` ou `HANDOFF @revisor: auditar diff`, ignorando auto-menções, ecos de prompt e duplicatas dentro da janela de cooldown (8s).
-- **Trava de Turnos (`TurnLockController`)**: limita handoffs automáticos encadeados a `multiCliBotHub.maxChainedHandoffs` (padrão **`2`**, bloqueando automaticamente o **3º**). Quando acionada, o handoff fica retido, o log registra `BLOQUEADO`, e a UI exibe os botões **Aprovar + Continuar** ou **Resetar Trava**.
-- Se o bot destino estiver parado (e seu CLI disponível), o motor inicia a sessão PTY automaticamente antes de enviar a diretiva.
-
-#### 6. Encerramento Garantido de Processos (Zero Órfãos)
-Fechar o painel `BotHubPanel` ou desativar a extensão (`deactivate()`) aciona `PtyManager.disposeAll()`, que:
-1. Chama `pty.kill()` em todas as sessões ativas.
-2. No Windows, executa `taskkill /PID <pid> /T /F` para encerrar toda a árvore de subprocessos filhos; em POSIX, envia `SIGKILL` ao process group (`-pid`).
-3. Rastreia todas as finalizações em andamento (`inFlightCleanups`) para garantir que `await disposeAll()` só retorne depois que todas as árvores de processos forem encerradas.
+- **Gatilhos**: manual via botão **`+`** do composer inferior (reseta contador para `0`) ou automático na saída PTY/Copilot LM (`@bot <ação>` ou `HANDOFF @bot: <ação>`, ignorando auto-menções, ecos e duplicatas por 8s).
+- **Trava de Turnos (`multiCliBotHub.maxChainedHandoffs`, padrão `2`)**: bloqueia o 3º handoff automático encadeado até o usuário clicar em **Aprovar + Continuar** ou **Resetar Trava**.
+- **Zero processos órfãos**: `PtyManager.disposeAll()` encerra toda a árvore de subprocessos (`pty.kill()` + `taskkill /PID <pid> /T /F` no Windows / `SIGKILL` no process group em POSIX) e aguarda todas as limpezas concorrentes (`inFlightCleanups`) na desativação da extensão (`deactivate()`).
 
 ---
 
@@ -164,90 +158,83 @@ Fechar o painel `BotHubPanel` ou desativar a extensão (`deactivate()`) aciona `
 
 ### Pré-requisitos
 
-- **Node.js 20+ (LTS)** e **npm** instalados no `PATH`
-- **Visual Studio Code `1.85.0` ou superior**
-- Pelo menos um dos CLIs suportados instalado e acessível no `PATH` do sistema (`claude`, `codex`, `copilot` / `gh copilot`, `antigravity` / `agy`, ou `devin`)
+- **Node.js 20+ (LTS)** e **npm** no `PATH`
+- **Visual Studio Code `1.90.0` ou superior** (verificado em VS Code `1.149.0`)
+- Pelo menos um provedor pronto:
+  - **CLIs nativos no `PATH`**: `claude`, `codex`, `antigravity` / `agy` ou `devin`; **e/ou**
+  - **GitHub Copilot**: extensão oficial **`GitHub Copilot Chat`** (`github.copilot-chat`) instalada e autenticada no VS Code.
 
-### 1. Clonar, Instalar e Compilar
+### 1. Clonar, Instalar e Compilar (100% CMD no Windows)
 
-```bash
+No Windows, execute pelo **Prompt de Comando (`cmd.exe`)**:
+
+```bat
 git clone <URL_DO_REPOSITORIO> control_bot_vs_code
 cd control_bot_vs_code
-npm install
-npm run build
+npm.cmd install
+npm.cmd run build
 ```
 
-> **Dica para Windows PowerShell:** se a política de execução (`ExecutionPolicy`) bloquear `npm.ps1` com `PSSecurityException`, utilize `npm.cmd` e `npx.cmd` nos comandos:
-> ```powershell
-> npm.cmd install
-> npm.cmd run build
-> ```
+*(Em macOS / Linux, use `npm install && npm run build`.)*
 
-O comando `npm run build` gera:
-- `dist/extension.js` — bundle CommonJS do Extension Host via `esbuild` (externalizando `vscode` e `node-pty`)
-- `dist/webview/` — bundle React + `xterm.js` via `Vite`
+O build gera:
+- `dist/extension.js` — bundle do Extension Host via `esbuild` (externalizando `vscode` e `node-pty`)
+- `dist/webview/` — bundle React + `@xterm/xterm` via `Vite`
 
 ---
 
-### 2. Escolher Como Rodar ou Instalar
+### 2. Como Executar ou Instalar no VS Code
 
-#### Opção A — Modo Desenvolvimento no VS Code (`F5`) — *Recomendado para testar e desenvolver*
-1. Abra a pasta do projeto (`control_bot_vs_code`) no VS Code.
-2. Pressione **`F5`** (ou abra a aba **Run and Debug** e execute **`Run Multi-CLI Bot Hub (Extension Host)`**, já configurado em [`.vscode/launch.json`](.vscode/launch.json)).
-3. A task padrão `build:all` ([`.vscode/tasks.json`](.vscode/tasks.json)) compilará a extensão automaticamente e abrirá uma nova janela **[Extension Development Host]**.
-4. Nessa nova janela, abra qualquer pasta/projeto de trabalho (workspace) onde deseja orquestrar seus bots.
+#### Opção A — Modo Desenvolvimento (`F5`) — *Recomendado para testar*
+1. Abra a pasta `control_bot_vs_code` no VS Code.
+2. Pressione **`F5`** (ou execute **`Run Multi-CLI Bot Hub (Extension Host)`** em [`.vscode/launch.json`](.vscode/launch.json)).
+3. A task padrão `build:all` ([`.vscode/tasks.json`](.vscode/tasks.json)) roda explicitamente via **`cmd.exe /d /c`** com `npm.cmd run build` (zero PowerShell!) e abre a janela **[Extension Development Host]**.
+4. Nessa janela, abra qualquer workspace de trabalho.
 
 #### Opção B — Empacotar e Instalar Permanentemente (`.vsix`)
-Para instalar a extensão diretamente no seu VS Code do dia a dia (sem precisar abrir via `F5`):
-
-1. Gere o pacote `.vsix` na raiz do repositório:
-   ```bash
-   npx @vscode/vsce package
+1. Gere o pacote `.vsix` no **Prompt de Comando (`cmd.exe`)**:
+   ```bat
+   npx.cmd @vscode/vsce package
    ```
-   *(No Windows PowerShell com `npm.ps1` bloqueado, use `npx.cmd @vscode/vsce package`.)*
-   Isso criará o arquivo `multi-cli-bot-hub-0.1.0.vsix` (já excluindo `docs/**`, `src/**`, `webview/**` e `test/**` via [`.vscodeignore`](.vscodeignore)).
+   Isso gera `multi-cli-bot-hub-0.1.0.vsix` mantendo o pacote enxuto (`docs/**`, `src/**`, `webview/**` e `test/**` são excluídos via [`.vscodeignore`](.vscodeignore), mantendo `dist/` e `resources/bot-hub-icon.svg`).
 
-2. Instale o `.vsix` pelo terminal:
-   ```bash
-   code --install-extension multi-cli-bot-hub-0.1.0.vsix
+2. Instale no VS Code pelo CMD:
+   ```bat
+   code.cmd --install-extension multi-cli-bot-hub-0.1.0.vsix
    ```
-   **Ou pela interface do VS Code:**
-   - Abra a aba **Extensions** (`Ctrl+Shift+X`)
-   - Clique no menu **`...`** (canto superior direito) → **Install from VSIX...**
-   - Selecione `multi-cli-bot-hub-0.1.0.vsix` e recarregue a janela se solicitado.
+   **Ou pela interface gráfica do VS Code:**
+   - Abra **Extensions** (`Ctrl+Shift+X`) → clique em **`...`** → **Install from VSIX...** → selecione `multi-cli-bot-hub-0.1.0.vsix`.
 
 #### Opção C — Preview Interativo no Navegador (Sem VS Code)
-O Webview inclui um **Mock Extension Host** embutido ([`webview/src/vscodeApi.ts`](webview/src/vscodeApi.ts)) que é ativado automaticamente fora do VS Code, simulando descoberta de CLIs, 3 bots ativos com saída ANSI real em `xterm.js`, Quick Actions, botão de simulação de Handoff, Trava de Turnos e gaveta `.memoria/`:
+Para inspecionar a interface rapidamente fora do VS Code (com mock interativo completo de `460px` Dock / Tela Cheia, Roster, Copilot `Extensão VS Code`, Handoff e Trava de Turnos em [`webview/src/vscodeApi.ts`](webview/src/vscodeApi.ts)):
 
-```bash
-npm run dev:webview
+```bat
+npm.cmd run dev:webview
 ```
-
-Abra a URL exibida pelo Vite (padrão `http://localhost:5173`).
 
 ---
 
-### 3. Primeiro Uso Passo a Passo no VS Code
+### 3. Primeiro Uso no VS Code (Barra Lateral Direita)
 
-1. **Abra o Hub**:
-   - Clique no ícone **Multi-CLI Bot Hub** (`hubot`) na **Activity Bar** (barra lateral esquerda) e clique em **Abrir Multi-CLI Bot Hub**; **ou**
-   - Pressione `Ctrl+Shift+P` (macOS: `Cmd+Shift+P`) e execute **`Multi-CLI Bot Hub: Abrir Hub de Bots`**.
-2. **Verifique os CLIs detectados**:
-   - Clique no selo **`X/5 CLIs`** no topo (ou `+ Novo Bot`) para abrir o **Gerenciador de Bots** e ver quais ferramentas estão marcadas como **Disponível**.
-   - Se instalou um CLI recentemente, clique em **Re-escanear PATH**.
-3. **Crie seus bots especializados**:
-   - Clique em **`+ Novo Bot`**, escolha um `@handle` único, um avatar Grok, a cor de destaque, um CLI disponível, flags opcionais e uma instrução curta de `role`. Exemplos:
-     - **`@arquiteto`** (`claude`) — Flags: `--model sonnet` · Role: `Planejar arquitetura, revisar decisões e delegar tarefas pontuais sem editar código diretamente.`
-     - **`@coder`** (`codex`) — Flags: `--full-auto` · Role: `Implementar alterações solicitadas com testes enxutos e registrar resumo em .memoria/handoffs.log.`
-     - **`@revisor`** (`copilot`) — Flags: *(vazio)* · Role: `Auditar diffs, apontar regressões de segurança/tipagem e listar pendências.`
-4. **Inicie os terminais**:
-   - Clique em **Iniciar** no card do bot (ou na barra de controle do card) para abrir o CLI nativo no diretório raiz do workspace.
-   - Use **Modo Foco** para trabalhar em um bot em tela cheia ou **Grade Lado a Lado** para acompanhar vários simultaneamente.
-5. **Interaja com Quick Actions e Handoffs**:
-   - Use `/plan`, `Shift+Tab`, `/clear`, `Ctrl+C` ou `Bootstrap` diretamente no topo do terminal do bot.
-   - Use a barra inferior **Handoff** para enviar uma tarefa objetiva de 1 linha a qualquer bot (`De` → `Para` → `Ação` → **Enviar Handoff**).
-6. **Inspecione `.memoria/`**:
-   - Clique no botão **`.memoria/`** no cabeçalho para revisar/editar `contexto_geral.md`, `handoffs.log` e `pendencias.md` (use `Ctrl+S` para salvar inline ou **Abrir no Editor do VS Code**).
+1. **Abra o Hub na Barra Lateral Direita**:
+   - Clique no ícone **Multi-CLI Bot Hub** (`resources/bot-hub-icon.svg`) na **Barra Lateral Direita (Secondary Side Bar)**; **ou**
+   - Clique no botão **`$(hubot)`** no canto superior direito do editor; **ou**
+   - Clique em **`Bot Hub`** no canto inferior direito da **Status Bar**; **ou**
+   - Pressione `Ctrl+Shift+P` e execute **`Multi-CLI Bot Hub: Abrir Hub de Bots`**.
+   > *Dica:* O painel já nasce acoplado na Barra Lateral Direita para não disputar espaço com o Explorer (esquerda) nem com o Editor (centro). Se desejar, você também pode arrastá-lo para outra barra lateral ou fixar a Secondary Side Bar aberta (`Ctrl+Alt+B`).
+2. **Confira os provedores detectados**:
+   - Clique no selo **`X/5`** no topo (ou **`+`** no rail esquerdo) para abrir o **Gerenciador de Bots**.
+   - CLIs nativos no `PATH` aparecem como **`CLI Nativo (CMD/PTY)`**; o GitHub Copilot aparece como **`Extensão VS Code`** com os modelos detectados.
+3. **Crie seus bots**:
+   - Clique em **`+`**, escolha um `@handle` (`@arquiteto`, `@coder`, `@revisor`), um avatar orgânico, cor de destaque, provedor disponível, flags opcionais e `role`.
+   - Exemplo com Copilot: provedor `copilot`, flags `--model gpt-4o`, role `Revisar diffs e resumir riscos em .memoria/handoffs.log.`
+   - Exemplo com Claude: provedor `claude`, flags `--model sonnet`, role `Planejar arquitetura e delegar tarefas curtas.`
+4. **Converse imediatamente**:
+   - Digite na barra arredondada inferior **`Mensagem para @bot...`** e pressione **Enter** (o bot é iniciado automaticamente se estiver parado!), ou clique diretamente dentro do terminal `xterm.js` para interação TUI nativa.
+5. **Orquestre Handoffs e `.memoria/`**:
+   - Clique no **`+`** à esquerda do campo de mensagem para abrir o popover de **Handoff Lacônico** (`De` → `Para` → `Ação`).
+   - Clique no ícone de pasta **`.memoria/`** na base do rail vertical para abrir/editar `contexto_geral.md`, `handoffs.log` e `pendencias.md`.
+   - Para depuração detalhada em tempo real, abra **Output** (`Ctrl+Shift+U`) e selecione o canal **`Multi-CLI Bot Hub`**.
 
 ---
 
@@ -257,18 +244,19 @@ Abra a URL exibida pelo Vite (padrão `http://localhost:5173`).
 
 | Command ID | Título no VS Code | Função |
 | --- | --- | --- |
-| `multiCliBotHub.openHub` | `Multi-CLI Bot Hub: Abrir Hub de Bots` | Abre ou foca o painel Webview do Multi-CLI Bot Hub |
-| `multiCliBotHub.refreshClis` | `Multi-CLI Bot Hub: Re-escanear CLIs no PATH` | Reexecuta a descoberta de CLIs no `PATH` e atualiza sidebar e Webview |
-| `multiCliBotHub.resetHandoffLock` | `Multi-CLI Bot Hub: Resetar Trava de Turnos` | Zera o contador da Trava de Turnos e desbloqueia handoffs encadeados |
+| `multiCliBotHub.openHub` | `Multi-CLI Bot Hub: Abrir Hub de Bots` | Abre e foca o Hub na **Barra Lateral Direita** (`multiCliBotHub.hubView.focus`, sem abrir aba central) |
+| `multiCliBotHub.openInEditor` | `Multi-CLI Bot Hub: Abrir em Aba do Editor` | Opcional (opt-in): abre o Hub em uma aba pop-out do editor |
+| `multiCliBotHub.refreshClis` | `Multi-CLI Bot Hub: Re-escanear CLIs e Extensões` | Reexecuta a descoberta de CLIs no `PATH` (CMD) e da extensão GitHub Copilot (`vscode.lm`) |
+| `multiCliBotHub.resetHandoffLock` | `Multi-CLI Bot Hub: Resetar Trava de Turnos` | Zera o contador da Trava de Turnos e libera novos handoffs encadeados |
 
 ### Configurações (`settings.json`)
 
 | Chave | Tipo | Padrão | Descrição |
 | --- | --- | --- | --- |
 | `multiCliBotHub.maxChainedHandoffs` | `number` (`1`–`10`) | `2` | Limite máximo de handoffs automáticos encadeados entre bots antes de acionar a Trava de Turnos |
-| `multiCliBotHub.autoInitializeMemoria` | `boolean` | `true` | Cria automaticamente `.memoria/` (`contexto_geral.md`, `handoffs.log`, `pendencias.md`) e protege em `.git/info/exclude` ao abrir o workspace |
-| `multiCliBotHub.autoDetectHandoffs` | `boolean` | `true` | Detecta automaticamente diretivas `@bot` / `HANDOFF @bot:` na saída PTY respeitando a Trava de Turnos |
-| `multiCliBotHub.bots` | `BotConfig[]` | `[]` | Lista inicial/declarativa de bots (importada na primeira carga quando o estado persistido está vazio) |
+| `multiCliBotHub.autoInitializeMemoria` | `boolean` | `true` | Cria automaticamente `.memoria/` (`contexto_geral.md`, `handoffs.log`, `pendencias.md`) e protege em `.git/info/exclude` |
+| `multiCliBotHub.autoDetectHandoffs` | `boolean` | `true` | Detecta automaticamente diretivas `@bot` / `HANDOFF @bot:` na saída PTY/Copilot LM respeitando a Trava de Turnos |
+| `multiCliBotHub.bots` | `BotConfig[]` | `[]` | Lista declarativa inicial de bots (importada na primeira carga quando o estado salvo estiver vazio) |
 
 #### Exemplo de `.vscode/settings.json`
 
@@ -282,20 +270,20 @@ Abra a URL exibida pelo Vite (padrão `http://localhost:5173`).
       "id": "bot-arquiteto",
       "name": "@arquiteto",
       "avatar": "grok-orb",
-      "accentColor": "#38bdf8",
+      "accentColor": "#f97316",
       "cliProvider": "claude",
       "flags": "--model sonnet",
       "role": "Planejar arquitetura, registrar decisões em .memoria/contexto_geral.md e delegar implementação.",
       "scope": "workspace"
     },
     {
-      "id": "bot-coder",
-      "name": "@coder",
-      "avatar": "cyber-visor",
-      "accentColor": "#a855f7",
-      "cliProvider": "codex",
-      "flags": "",
-      "role": "Implementar tarefas objetivas e atualizar .memoria/handoffs.log ao concluir.",
+      "id": "bot-revisor",
+      "name": "@revisor",
+      "avatar": "neon-fox",
+      "accentColor": "#10b981",
+      "cliProvider": "copilot",
+      "flags": "--model gpt-4o",
+      "role": "Revisar diffs, apontar regressões e atualizar .memoria/handoffs.log.",
       "scope": "workspace"
     }
   ]
@@ -308,31 +296,31 @@ Abra a URL exibida pelo Vite (padrão `http://localhost:5173`).
 
 | Script | Comando | Descrição |
 | --- | --- | --- |
-| `npm run build` | `npm run build:ext && npm run build:webview` | Compila Extension Host (`esbuild`) e Webview (`vite`) |
-| `npm run build:ext` | `node esbuild.config.mjs` | Gera `dist/extension.js` (externalizando `vscode` e `node-pty`) |
-| `npm run build:webview` | `vite build` | Compila `webview/` para `dist/webview/` |
-| `npm run dev:webview` | `vite` | Sobe preview standalone interativo do Webview no navegador |
-| `npm run preview:webview` | `vite preview` | Serve o build de produção `dist/webview/` localmente |
-| `npm run watch` | `node esbuild.config.mjs --watch` | Recompila o Extension Host em modo watch |
-| `npm run typecheck` | `tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.webview.json` | Checagem estrita de tipos (Extension Host, testes e Webview) |
-| `npm test` | `vitest run` | Executa toda a suíte de testes unitários e de integração |
-| `npm run test:watch` | `vitest` | Executa Vitest em modo interativo watch |
-| `npm run rebuild:electron` | `npx @electron/rebuild -f -w node-pty` | Recompila `node-pty` para a ABI do Electron |
-| `npm run vscode:prepublish` | `npm run build` | Hook automático executado pelo `vsce` antes de empacotar |
+| `build` | `npm.cmd run build` | Compila Extension Host (`esbuild`) e Webview (`vite`) |
+| `build:ext` | `npm.cmd run build:ext` | Gera `dist/extension.js` (externalizando `vscode` e `node-pty`) |
+| `build:webview` | `npm.cmd run build:webview` | Compila `webview/` para `dist/webview/` |
+| `dev:webview` | `npm.cmd run dev:webview` | Preview interativo standalone do Webview no navegador |
+| `preview:webview` | `npm.cmd run preview:webview` | Serve o build de produção `dist/webview/` |
+| `watch` | `npm.cmd run watch` | Recompila o Extension Host continuamente em modo watch |
+| `typecheck` | `npm.cmd run typecheck` | Checagem estrita de tipos (`tsconfig.json` + `tsconfig.webview.json`) |
+| `test` | `npm.cmd test` | Executa as 7 suítes Vitest (`52` testes, incluindo spawn real de `cmd.exe`) |
+| `test:watch` | `npm.cmd run test:watch` | Vitest em modo watch |
+| `rebuild:electron` | `npm.cmd run rebuild:electron` | Recompila `node-pty` para a ABI do Electron via `@electron/rebuild` |
+| `vscode:prepublish` | `npm.cmd run vscode:prepublish` | Hook automático executado antes do empacotamento `.vsix` |
 
 ---
 
 ## Compatibilidade Electron ABI (`node-pty`)
 
-O VS Code executa o Extension Host sobre o runtime Electron (cuja ABI nativa pode diferir do Node.js instalado na máquina). Para evitar falhas com módulos nativos:
+O Extension Host do VS Code roda sobre o Electron (verificado em VS Code `1.149.0` / Electron `43.8.13` / ABI `148`):
 
-1. **Externalização no bundler (`esbuild.config.mjs`)**: `vscode` e `node-pty` são declarados como `external`, garantindo que nenhum binário `.node` seja embutido em `dist/extension.js`.
-2. **Prebuilds N-API + Fallback automático (`src/services/ptyLoader.ts`)**:
-   - Primeiro tenta carregar o `node-pty` local (`node_modules/node-pty`, que já traz prebuilds N-API).
-   - Se detectar erro de ABI do Electron (`NODE_MODULE_VERSION` / `ERR_DLOPEN_FAILED`), faz fallback automático para o `node-pty` empacotado dentro do próprio VS Code em `vscode.env.appRoot` (`node_modules.asar.unpacked/node-pty`, `node_modules/node-pty`, `node_modules.asar/node-pty`).
-3. **Rebuild manual (se necessário)**: caso ambos falhem em um ambiente customizado, execute:
-   ```bash
-   npm run rebuild:electron
+1. **Externalização (`esbuild.config.mjs`)**: `vscode` e `node-pty` ficam marcados como `external`, evitando empacotar binários `.node` em `dist/extension.js`.
+2. **Prebuild N-API + Fallback validado (`src/services/ptyLoader.ts`)**:
+   - Carrega primeiro o `node-pty` local (que traz prebuild N-API `win32-x64` compatível).
+   - Em caso de incompatibilidade ABI (`NODE_MODULE_VERSION` / `ERR_DLOPEN_FAILED`), faz fallback automático priorizando o `node-pty` embutido do próprio VS Code em `vscode.env.appRoot` (`node_modules.asar/node-pty` e `node_modules/node-pty` antes de `node_modules.asar.unpacked/node-pty`).
+3. **Rebuild manual opcional**: caso necessário em um ambiente customizado, execute no CMD:
+   ```bat
+   npm.cmd run rebuild:electron
    ```
 
 ---
@@ -342,44 +330,54 @@ O VS Code executa o Extension Host sobre o runtime Electron (cuja ABI nativa pod
 ```text
 control_bot_vs_code/
 ├── .vscode/
-│   ├── launch.json               # Configuração F5 (Extension Development Host)
-│   └── tasks.json                # Tasks de build e watch
+│   ├── launch.json                      # Configuração F5 (Extension Development Host)
+│   └── tasks.json                       # Tasks 100% CMD (cmd.exe /d /c) para build e watch
 ├── docs/
-│   └── screenshots/              # Capturas oficiais da UI usadas no README
+│   └── screenshots/                     # Capturas oficiais Phase 2 usadas no README
+├── resources/
+│   └── bot-hub-icon.svg                 # Ícone monocromático da Barra Lateral Direita
 ├── src/
-│   ├── extension.ts              # Ativação, Activity Bar TreeView, comandos e deactivate()
+│   ├── extension.ts                     # Ativação, Secondary Side Bar, Status Bar, comandos e deactivate()
 │   ├── shared/
-│   │   └── types.ts              # Contrato TypeScript compartilhado (Host <-> Webview)
+│   │   └── types.ts                     # Contrato TypeScript compartilhado (Host <-> Webview)
 │   ├── webview/
-│   │   └── BotHubPanel.ts        # WebviewPanel (retainContextWhenHidden, CSP nonce, roteador)
+│   │   ├── BotHubController.ts          # HTML/CSP nonce, PtyReplayBuffer (64KB/bot) e roteador único
+│   │   ├── BotHubViewProvider.ts        # WebviewViewProvider primário (Secondary Side Bar)
+│   │   └── BotHubPanel.ts               # WebviewPanel pop-out opcional (openInEditor)
 │   └── services/
-│       ├── cliDiscovery.ts       # RF01: Auto-discovery no PATH (Windows + POSIX)
-│       ├── ptyLoader.ts          # Loader seguro de node-pty com fallback Electron ABI
-│       ├── ptyManager.ts         # RF02/RF06: PTY nativo, bootstrap, estados e cleanup
-│       ├── botStore.ts           # RF03: CRUD de bots, handles únicos e gating por CLI
-│       ├── memoryService.ts      # RF04: .memoria/, .git/info/exclude e FileWatcher
-│       ├── handoffEngine.ts      # RF05: Handoff lacônico, parser PTY e Trava de Turnos
-│       └── vscodeBridge.ts       # EventEmitter e bridge desacoplados para testes em Node puro
+│       ├── cliDiscovery.ts              # RF01: Auto-discovery CMD/POSIX + probe vscode.lm para Copilot
+│       ├── copilotLmSession.ts          # Sessão virtual interativa via vscode.lm (GitHub Copilot Ext)
+│       ├── ptyLoader.ts                 # Loader seguro de node-pty com fallback Electron ABI
+│       ├── ptyManager.ts                # RF02/RF06: PTY nativo (CMD), sendPrompt, estados e cleanup
+│       ├── botStore.ts                  # RF03: CRUD de bots, handles únicos e gating por provedor
+│       ├── memoryService.ts             # RF04: .memoria/, .git/info/exclude e FileWatcher
+│       ├── handoffEngine.ts             # RF05: Handoff lacônico, parser PTY e Trava de Turnos
+│       └── vscodeBridge.ts              # Bridge desacoplada para testes em Node puro
 ├── webview/
 │   ├── index.html
 │   └── src/
 │       ├── main.tsx
-│       ├── App.tsx               # Estado principal, layouts Foco/Grade e toasts
-│       ├── vscodeApi.ts          # Bridge acquireVsCodeApi() + Mock standalone completo
-│       ├── styles/theme.css      # Tema dark Grok Bot compatível com variáveis do VS Code
+│       ├── App.tsx                      # Layout duas colunas (rail + canvas), layouts e toasts
+│       ├── vscodeApi.ts                 # Bridge acquireVsCodeApi() + Mock standalone (460px / full)
+│       ├── styles/theme.css             # Tema matte obsidian dark adaptado à Secondary Side Bar
 │       └── components/
-│           ├── BotAvatar.tsx     # 5 avatares SVG animados sensíveis ao estado e direção
-│           ├── BotStageHeader.tsx# Palco superior com feixe SVG de handoff e controles
-│           ├── TerminalCard.tsx  # Embed nativo xterm.js + Quick Actions + ResizeObserver
-│           ├── HandoffBar.tsx    # Barra de handoff 1 linha + banner da Trava de Turnos
-│           ├── BotManagerModal.tsx # Descoberta de CLIs + formulário CRUD de bots
-│           └── MemoryDrawer.tsx  # Inspetor/editor vivo de .memoria/
+│           ├── BotAvatar.tsx            # 5 avatares orgânicos animados (6 estados reativos)
+│           ├── BotRail.tsx              # Rail vertical 58px + Roster expansível com busca
+│           ├── BotStageHeader.tsx       # Pill central do bot ativo + divisor inline de handoff
+│           ├── TerminalCard.tsx         # xterm.js nativo + Quick Actions + composer arredondado
+│           ├── HandoffBar.tsx           # Popover de Handoff Lacônico + banner da Trava de Turnos
+│           ├── BotManagerModal.tsx      # Descoberta de CLIs / Copilot Extensão VS Code + CRUD
+│           └── MemoryDrawer.tsx         # Inspetor/editor vivo de .memoria/
 ├── test/
-│   ├── cliDiscovery.test.ts      # 14 testes (Windows/POSIX PATH, gh copilot, agy, timeouts)
-│   ├── botStore.test.ts          # 7 testes (CRUD, normalização @handle, bloqueio de CLI ausente)
-│   ├── memoryService.test.ts     # 8 testes (.memoria/, idempotência, .git/info/exclude + worktree)
-│   ├── ptyState.test.ts          # 10 testes (ANSI, estados, flags, process-tree + inFlightCleanups)
-│   └── handoffEngine.test.ts     # 8 testes (formato lacônico, parser PTY, Trava 2/2, override)
+│   ├── cliDiscovery.test.ts             # 12 testes (CMD-only, bloqueio .ps1, Copilot vscode.lm, agy)
+│   ├── botStore.test.ts                 # 7 testes (CRUD, @handle único, gating por provedor)
+│   ├── memoryService.test.ts            # 8 testes (.memoria/, idempotência, .git/info/exclude + worktree)
+│   ├── ptyState.test.ts                 # 10 testes (ANSI CSI cursor-forward, estados, CMD-only, cleanup)
+│   ├── handoffEngine.test.ts            # 8 testes (formato lacônico, parser PTY, Trava 2/2, override)
+│   ├── copilotLm.test.ts                # 6 testes (Copilot vscode.lm streaming, /model, Ctrl+C, erros)
+│   ├── ptyRealSpawn.test.ts             # 1 teste real de spawn Windows cmd.exe via node-pty + PID kill
+│   └── vscode-integration/
+│       └── index.js                     # 6 asserções dentro do Electron real do VS Code
 ├── esbuild.config.mjs
 ├── vite.config.ts
 ├── vitest.config.ts
@@ -394,38 +392,45 @@ control_bot_vs_code/
 
 ## Testes Automatizados
 
-A suíte utiliza **Vitest** (`vitest.config.ts`) sobre serviços desacoplados do host Electron (via `vscodeBridge.ts`), cobrindo **5 suítes e 47 testes**:
+### 1. Suíte Unitária & PTY Real (Vitest — 7 suítes, 52 testes)
 
-```bash
-npm run typecheck
-npm test
+Execute pelo **Prompt de Comando (`cmd.exe`)**:
+
+```bat
+npm.cmd run typecheck
+npm.cmd test
 ```
 
-- `test/cliDiscovery.test.ts` (14 testes) — resolução no `PATH` Windows/POSIX, `copilot` vs `gh copilot`, `antigravity` vs `agy`, timeouts e CLIs ausentes.
-- `test/botStore.test.ts` (7 testes) — criação/edição/remoção, normalização única `@handle`, bloqueio para CLIs não instalados e preservação de bots existentes.
-- `test/memoryService.test.ts` (8 testes) — criação de `.memoria/`, preservação de conteúdo existente e adição idempotente em `.git/info/exclude` (repositório normal, worktree e pasta não-Git).
-- `test/ptyState.test.ts` (10 testes) — remoção de ANSI, transições de estado (`idle` → `working` → `waiting_input` → `handoff` → `stopped`/`error`), parsing de flags e limpeza concorrente de árvore de processos (`inFlightCleanups`).
-- `test/handoffEngine.test.ts` (8 testes) — formatação lacônica de 1 linha, detecção via saída PTY com supressão de eco/auto-menção/duplicatas, bloqueio rígido na Trava de Turnos (`2` encadeados bloqueando o 3º) e aprovação/reset manual.
+- `test/cliDiscovery.test.ts` (12) — PATH Windows/POSIX 100% CMD (`.ps1` ignorado), `antigravity`/`agy`, Copilot via `vscode.lm` (zero busca no PATH).
+- `test/botStore.test.ts` (7) — CRUD, normalização `@handle`, bloqueio de provedores indisponíveis e preservação de bots salvos.
+- `test/memoryService.test.ts` (8) — criação idempotente de `.memoria/` e proteção `.git/info/exclude` (repo padrão, worktree e pasta sem Git).
+- `test/ptyState.test.ts` (10) — expansão de `\x1b[nC` no `stripAnsi`, estados reativos, bloqueio de `.ps1`, parsing de flags e `inFlightCleanups`.
+- `test/handoffEngine.test.ts` (8) — comando lacônico, parser PTY, supressão de eco/auto-menção/duplicatas e Trava de Turnos `2/2`.
+- `test/copilotLm.test.ts` (6) — streaming `vscode.lm`, `/model`, `/plan`, `/clear`, `Ctrl+C`, contexto `.memoria/` e `LanguageModelError`.
+- `test/ptyRealSpawn.test.ts` (1) — spawn real de `cmd.exe` via `node-pty`, verificação de echo no `stdout` e encerramento real do PID em `disposeAll()`.
+
+### 2. Teste Real no Host Electron do VS Code (`test/vscode-integration/index.js` — 6/6)
+
+Valida ativação real da extensão, carregamento de `node-pty` local e fallback `node_modules.asar/node-pty` na ABI do Electron, echo real de `cmd.exe` dentro do Electron, abertura do `WebviewViewProvider` na **Barra Lateral Direita** sem abrir aba central, e descoberta real de provedores (`claude`/`agy` CMD + `copilot` `vscode-lm`).
 
 ---
 
 ## Solução de Problemas (Troubleshooting)
 
-- **PowerShell bloqueia `npm` (`npm.ps1 cannot be loaded` / `PSSecurityException`)**
-  Use `npm.cmd` e `npx.cmd` diretamente no PowerShell, ou habilite scripts locais para seu usuário:
-  ```powershell
-  Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
-  ```
+- **Ambiente corporativo bloqueia PowerShell**
+  A extensão é **100% CMD** — nenhum serviço, descoberta, spawn de CLI ou task do `.vscode/tasks.json` chama PowerShell. Para comandos manuais de build/test no Windows, abra o **Prompt de Comando (`cmd.exe`)** e utilize `npm.cmd` / `npx.cmd`.
+- **GitHub Copilot aparece como *"Não instalado"* no Gerenciador de Bots**
+  O Copilot usa exclusivamente a extensão oficial do VS Code (`vscode.lm`), e não o CLI `gh copilot`. Instale a extensão **GitHub Copilot Chat** (`github.copilot-chat`) no Marketplace do VS Code, faça login na sua conta GitHub e clique em **Re-escanear**.
+- **Erro ao iniciar um bot ou terminal parece não responder**
+  1. Utilize a barra arredondada inferior **`Mensagem para @bot...`** — ela inicia automaticamente sessões paradas antes de enviar o prompt.
+  2. Verifique mensagens de diagnóstico em vermelho impressas no próprio terminal e no canal **Output → `Multi-CLI Bot Hub`**.
+  3. Se o CLI nativo (ex.: `claude`) exibir um prompt inicial de confirmação de pasta/tema (`Enter to confirm`), clique dentro do terminal e pressione **Enter** para concluir o primeiro acesso; o bootstrap automático aguarda a saída do modal sem sobrescrever sua escolha.
 - **Painel exibe *"Build do Webview ausente"***
-  Execute `npm run build` (ou `npm run build:webview`) na raiz do repositório para gerar `dist/webview/` e reabra o painel.
-- **CLI instalado na máquina aparece como *"Não instalado"***
-  1. Confirme no terminal integrado do VS Code se o comando responde (`where claude` no Windows ou `which claude` no macOS/Linux).
-  2. Se você instalou o CLI com o VS Code já aberto, feche e reabra o VS Code para recarregar o `PATH` do sistema e clique em **Re-escanear PATH**.
-  3. Para o GitHub Copilot via `gh`, verifique se a extensão está ativa com `gh extension list` (procure `gh-copilot`).
-- **Erro de módulo nativo `NODE_MODULE_VERSION` ou `ERR_DLOPEN_FAILED` ao iniciar um bot**
-  O `ptyLoader.ts` tenta automaticamente o fallback para o `node-pty` interno do VS Code. Se ainda falhar, execute `npm run rebuild:electron` e reinicie a janela do VS Code.
-- **Repositório em pasta sincronizada em nuvem (ex.: Google Drive `G:\`)**
-  O `vite.config.ts` já inclui `ensureOutDirPlugin` para evitar corridas de `mkdir` durante o build. Se o `npm install` sofrer erros `EPERM`/`ENOENT` do driver de sincronização ao criar `node_modules/`, pause a sincronização durante a instalação ou mantenha o clone em um diretório NTFS local.
+  Execute `npm.cmd run build` na raiz do projeto pelo CMD e recarregue a janela do VS Code.
+- **Erro de módulo nativo `NODE_MODULE_VERSION` / `ERR_DLOPEN_FAILED`**
+  O `ptyLoader.ts` alterna automaticamente para o `node-pty` interno do VS Code (`node_modules.asar/node-pty`). Se persistir em ambientes customizados, execute `npm.cmd run rebuild:electron` e reinicie o VS Code.
+- **Repositório dentro de pasta sincronizada (ex.: Google Drive `G:\`)**
+  O `vite.config.ts` inclui `ensureOutDirPlugin` para evitar corridas de `mkdir` no DriveFS. Caso `npm.cmd install` sofra erros `EPERM`/`ENOENT` ao gravar `node_modules/`, pause a sincronização durante a instalação ou clone em um diretório NTFS local.
 
 ---
 

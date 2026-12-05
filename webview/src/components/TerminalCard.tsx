@@ -8,18 +8,22 @@ import {
   DEFAULT_QUICK_ACTIONS,
   type BotSessionSnapshot,
   type CliProviderInfo,
+  type HubLayoutMode,
   type QuickAction,
 } from '@shared/types';
+import { BotAvatar } from './BotAvatar';
 
 export interface PtyStreamBus {
   subscribeData: (botId: string, listener: (chunk: string) => void) => () => void;
   subscribeClear: (botId: string, listener: () => void) => () => void;
+  subscribeScrollBottom: (botId: string, listener: () => void) => () => void;
   getBufferedData: (botId: string) => string[];
 }
 
 export interface TerminalCardProps {
   session: BotSessionSnapshot;
   provider?: CliProviderInfo;
+  layoutMode: HubLayoutMode;
   isVisible: boolean;
   isFocused: boolean;
   isHandoffTarget: boolean;
@@ -39,6 +43,7 @@ export interface TerminalCardProps {
 export const TerminalCard: React.FC<TerminalCardProps> = ({
   session,
   provider,
+  layoutMode,
   isVisible,
   isFocused,
   isHandoffTarget,
@@ -61,13 +66,14 @@ export const TerminalCard: React.FC<TerminalCardProps> = ({
   const fitAddonRef = useRef<FitAddon | null>(null);
   const lastSizeRef = useRef<{ cols: number; rows: number }>({ cols: 0, rows: 0 });
 
-  // Keep latest callbacks in refs so the xterm instance never tears down on re-render
   const onInputRef = useRef(onInput);
   const onResizeRef = useRef(onResize);
   onInputRef.current = onInput;
   onResizeRef.current = onResize;
 
   const isRunning = session.state !== 'stopped' && session.state !== 'error';
+  const isCopilotLm = provider?.transport === 'vscode-lm' || session.config.cliProvider === 'copilot';
+  const showCardHeader = layoutMode !== 'focus';
 
   const fitAndNotify = () => {
     const host = hostRef.current;
@@ -76,7 +82,7 @@ export const TerminalCard: React.FC<TerminalCardProps> = ({
     if (!host || !term || !fitAddon) {
       return;
     }
-    if (host.clientWidth < 24 || host.clientHeight < 24) {
+    if (host.clientWidth <= 16 || host.clientHeight <= 16) {
       return;
     }
     try {
@@ -91,7 +97,7 @@ export const TerminalCard: React.FC<TerminalCardProps> = ({
         onResizeRef.current(botId, cols, rows);
       }
     } catch {
-      // Ignore fit errors while panel is animating or collapsed
+      // Ignore fit errors while container is hidden or animating
     }
   };
 
@@ -107,32 +113,32 @@ export const TerminalCard: React.FC<TerminalCardProps> = ({
       cursorStyle: 'bar',
       fontFamily: "'Cascadia Code', 'JetBrains Mono', 'Fira Code', Consolas, monospace",
       fontSize: 12.5,
-      lineHeight: 1.28,
+      lineHeight: 1.32,
       scrollback: 5000,
       convertEol: false,
       macOptionIsMeta: true,
       theme: {
-        background: '#080a0f',
-        foreground: '#e2e8f0',
-        cursor: session.config.accentColor || '#38bdf8',
-        cursorAccent: '#080a0f',
-        selectionBackground: 'rgba(56, 189, 248, 0.28)',
-        black: '#0f172a',
-        red: '#f43f5e',
-        green: '#34d399',
+        background: '#141417',
+        foreground: '#e4e4e7',
+        cursor: session.config.accentColor || '#ff6b1a',
+        cursorAccent: '#141417',
+        selectionBackground: 'rgba(255, 255, 255, 0.2)',
+        black: '#18181b',
+        red: '#ff4d6d',
+        green: '#22c55e',
         yellow: '#f59e0b',
         blue: '#38bdf8',
         magenta: '#c084fc',
         cyan: '#22d3ee',
-        white: '#e2e8f0',
-        brightBlack: '#64748b',
+        white: '#e4e4e7',
+        brightBlack: '#71717a',
         brightRed: '#fb7185',
-        brightGreen: '#6ee7b7',
+        brightGreen: '#4ade80',
         brightYellow: '#fcd34d',
         brightBlue: '#7dd3fc',
         brightMagenta: '#d8b4fe',
         brightCyan: '#67e8f9',
-        brightWhite: '#f8fafc',
+        brightWhite: '#fafafa',
       },
     });
 
@@ -145,7 +151,6 @@ export const TerminalCard: React.FC<TerminalCardProps> = ({
     termRef.current = term;
     fitAddonRef.current = fitAddon;
 
-    // Replay any buffered PTY chunks received prior to mount
     const buffered = ptyBus.getBufferedData(botId);
     for (const chunk of buffered) {
       term.write(chunk);
@@ -156,16 +161,25 @@ export const TerminalCard: React.FC<TerminalCardProps> = ({
     });
 
     const unsubData = ptyBus.subscribeData(botId, (chunk) => {
-      term.write(chunk);
+      term.write(chunk, () => {
+        term.scrollToBottom();
+      });
     });
 
     const unsubClear = ptyBus.subscribeClear(botId, () => {
       term.clear();
     });
 
+    const unsubScroll = ptyBus.subscribeScrollBottom(botId, () => {
+      term.scrollToBottom();
+    });
+
     let rafId = window.requestAnimationFrame(() => {
       fitAndNotify();
     });
+    const settleTimer = window.setTimeout(() => {
+      fitAndNotify();
+    }, 90);
 
     const ro = new ResizeObserver(() => {
       window.cancelAnimationFrame(rafId);
@@ -177,9 +191,11 @@ export const TerminalCard: React.FC<TerminalCardProps> = ({
 
     return () => {
       window.cancelAnimationFrame(rafId);
+      window.clearTimeout(settleTimer);
       ro.disconnect();
       unsubData();
       unsubClear();
+      unsubScroll();
       dataDisp.dispose();
       term.dispose();
       termRef.current = null;
@@ -189,17 +205,16 @@ export const TerminalCard: React.FC<TerminalCardProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [botId, ptyBus]);
 
-  // Update xterm cursor color smoothly if user edits bot accent color
   useEffect(() => {
     if (termRef.current) {
       termRef.current.options.theme = {
         ...termRef.current.options.theme,
-        cursor: session.config.accentColor || '#38bdf8',
+        cursor: session.config.accentColor || '#ff6b1a',
       };
     }
   }, [session.config.accentColor]);
 
-  // Refit terminal when switching between Focus Mode and Split Grid
+  // Refit cleanly whenever visibility or layoutMode changes
   useEffect(() => {
     if (!isVisible) {
       return;
@@ -207,17 +222,21 @@ export const TerminalCard: React.FC<TerminalCardProps> = ({
     const raf = window.requestAnimationFrame(() => {
       fitAndNotify();
     });
-    return () => window.cancelAnimationFrame(raf);
+    const timer = window.setTimeout(() => {
+      fitAndNotify();
+    }, 80);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isVisible]);
+  }, [isVisible, layoutMode]);
 
-  // Focus terminal & scroll card into view only when explicitly requested via stage click
   useEffect(() => {
     if (!isFocused || !isVisible || focusRequestSeq === 0) {
       return;
     }
     cardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    termRef.current?.focus();
   }, [isFocused, isVisible, focusRequestSeq]);
 
   const quickActions: readonly QuickAction[] =
@@ -233,23 +252,92 @@ export const TerminalCard: React.FC<TerminalCardProps> = ({
   };
 
   const handleStartClick = () => {
-    const cols = termRef.current?.cols || 100;
-    const rows = termRef.current?.rows || 28;
+    const cols = termRef.current?.cols || 80;
+    const rows = termRef.current?.rows || 26;
     onStart(botId, cols, rows);
     termRef.current?.focus();
   };
 
   const handleRestartClick = () => {
-    const cols = termRef.current?.cols || 100;
-    const rows = termRef.current?.rows || 28;
+    const cols = termRef.current?.cols || 80;
+    const rows = termRef.current?.rows || 26;
     onRestart(botId, cols, rows);
     termRef.current?.focus();
   };
 
-  const handleDirectPromptResponse = (answer: string) => {
-    onInput(botId, answer);
-    termRef.current?.focus();
-  };
+  const renderSessionControls = () => (
+    <div className="terminal-card-controls">
+      {!isRunning ? (
+        <button
+          type="button"
+          className="btn-icon"
+          onClick={handleStartClick}
+          disabled={!session.cliAvailable}
+          title={
+            session.cliAvailable
+              ? 'Iniciar sessão'
+              : isCopilotLm
+                ? 'Instale a extensão GitHub Copilot Chat no VS Code'
+                : `CLI "${session.config.cliProvider}" não disponível no PATH`
+          }
+          aria-label={`Iniciar ${session.config.name}`}
+        >
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor">
+            <path d="M4.2 2.8a.8.8 0 0 1 1.22-.68l8.1 5.2a.8.8 0 0 1 0 1.36l-8.1 5.2A.8.8 0 0 1 4.2 13.2V2.8Z" />
+          </svg>
+        </button>
+      ) : (
+        <>
+          <button
+            type="button"
+            className="btn-icon"
+            onClick={handleRestartClick}
+            title="Reiniciar sessão"
+            aria-label={`Reiniciar ${session.config.name}`}
+          >
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+              <path
+                d="M13 8a5 5 0 1 1-1.46-3.54L13 6V2.5M13 6H9.5"
+                stroke="currentColor"
+                strokeWidth="1.4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className="btn-icon"
+            onClick={() => onStop(botId)}
+            title="Parar sessão e encerrar processos filhos"
+            aria-label={`Parar ${session.config.name}`}
+          >
+            <svg width="11" height="11" viewBox="0 0 16 16" fill="currentColor">
+              <rect x="3.5" y="3.5" width="9" height="9" rx="1.6" />
+            </svg>
+          </button>
+        </>
+      )}
+
+      <button
+        type="button"
+        className="btn-icon"
+        onClick={() => onEditBot(botId)}
+        title={`Editar ${session.config.name}`}
+        aria-label={`Editar ${session.config.name}`}
+      >
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+          <circle cx="8" cy="8" r="2.2" stroke="currentColor" strokeWidth="1.4" />
+          <path
+            d="M8 2.2v1.4M8 12.4v1.4M2.2 8h1.4M12.4 8h1.4M3.9 3.9l1 1M11.1 11.1l1 1M12.1 3.9l-1 1M4.9 11.1l-1 1"
+            stroke="currentColor"
+            strokeWidth="1.4"
+            strokeLinecap="round"
+          />
+        </svg>
+      </button>
+    </div>
+  );
 
   return (
     <section
@@ -259,112 +347,38 @@ export const TerminalCard: React.FC<TerminalCardProps> = ({
       } ${!isVisible ? 'is-hidden' : ''}`}
       style={{ '--bot-accent': session.config.accentColor } as React.CSSProperties}
       onMouseDown={() => onFocusCard(botId)}
-      aria-label={`Terminal nativo de ${session.config.name}`}
+      aria-label={`Terminal de ${session.config.name}`}
     >
-      {/* Compact Card Header */}
-      <div className="terminal-card-header">
-        <div className="terminal-card-identity">
-          <span className={`status-dot state-${session.state}`} />
-          <span className="bot-handle">{session.config.name}</span>
-          <span
-            className={`cli-badge cli-${session.config.cliProvider}`}
-            title={
-              provider?.resolvedPath
-                ? `${provider.displayName} · ${provider.resolvedPath}`
-                : session.config.cliProvider
-            }
-          >
-            {session.config.cliProvider}
-          </span>
-          {session.config.flags && (
-            <span
-              className="terminal-flags-pill"
-              title={`Flags de inicialização: ${session.config.flags}`}
-            >
-              {session.config.flags}
+      {/* Multi-bot header (shown in Stack & Split modes; hidden in Focus mode to keep sidebar ultra-clean) */}
+      {showCardHeader && (
+        <div className="terminal-card-header">
+          <div className="terminal-card-identity">
+            <BotAvatar
+              preset={session.config.avatar}
+              accentColor={session.config.accentColor}
+              state={session.state}
+              size={20}
+              showStateBadge={false}
+            />
+            <span className="bot-handle">{session.config.name}</span>
+            <span className={`cli-badge cli-${session.config.cliProvider}`}>
+              {isCopilotLm ? 'COPILOT EXT' : session.config.cliProvider}
             </span>
-          )}
-          {session.pid && (
-            <span className="terminal-pid-pill" title={`PID do processo PTY: ${session.pid}`}>
-              PID {session.pid}
-            </span>
-          )}
+            {session.activeModel && (
+              <span className="terminal-model-pill">{session.activeModel}</span>
+            )}
+            {session.config.flags && !isCopilotLm && (
+              <span className="terminal-flags-pill" title={session.config.flags}>
+                {session.config.flags}
+              </span>
+            )}
+          </div>
+          {renderSessionControls()}
         </div>
+      )}
 
-        <div className="terminal-card-controls">
-          {!isRunning ? (
-            <button
-              type="button"
-              className="btn-icon"
-              onClick={handleStartClick}
-              disabled={!session.cliAvailable}
-              title={
-                session.cliAvailable
-                  ? 'Iniciar sessão PTY nativa'
-                  : `CLI "${session.config.cliProvider}" não disponível no PATH`
-              }
-              aria-label={`Iniciar ${session.config.name}`}
-            >
-              <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor">
-                <path d="M4.2 2.8a.8.8 0 0 1 1.22-.68l8.1 5.2a.8.8 0 0 1 0 1.36l-8.1 5.2A.8.8 0 0 1 4.2 13.2V2.8Z" />
-              </svg>
-            </button>
-          ) : (
-            <>
-              <button
-                type="button"
-                className="btn-icon"
-                onClick={handleRestartClick}
-                title="Reiniciar sessão PTY"
-                aria-label={`Reiniciar ${session.config.name}`}
-              >
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
-                  <path
-                    d="M13 8a5 5 0 1 1-1.46-3.54L13 6V2.5M13 6H9.5"
-                    stroke="currentColor"
-                    strokeWidth="1.4"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
-              </button>
-              <button
-                type="button"
-                className="btn-icon"
-                onClick={() => onStop(botId)}
-                title="Encerrar sessão PTY e finalizar processos filhos"
-                aria-label={`Parar ${session.config.name}`}
-              >
-                <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor">
-                  <rect x="3.5" y="3.5" width="9" height="9" rx="1.6" />
-                </svg>
-              </button>
-            </>
-          )}
-
-          <button
-            type="button"
-            className="btn-icon"
-            onClick={() => onEditBot(botId)}
-            title={`Editar configurações de ${session.config.name}`}
-            aria-label={`Editar ${session.config.name}`}
-          >
-            <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
-              <circle cx="8" cy="8" r="2.2" stroke="currentColor" strokeWidth="1.4" />
-              <path
-                d="M8 2.2v1.4M8 12.4v1.4M2.2 8h1.4M12.4 8h1.4M3.9 3.9l1 1M11.1 11.1l1 1M12.1 3.9l-1 1M4.9 11.1l-1 1"
-                stroke="currentColor"
-                strokeWidth="1.4"
-                strokeLinecap="round"
-              />
-            </svg>
-          </button>
-        </div>
-      </div>
-
-      {/* Quick Actions Injection Strip */}
-      <div className="quick-actions-bar" role="toolbar" aria-label="Ações rápidas PTY">
-        <span className="quick-actions-label">Ações</span>
+      {/* Slim Quick Actions + Session Controls Strip */}
+      <div className="quick-actions-bar" role="toolbar" aria-label="Ações rápidas">
         {quickActions.map((action) => (
           <button
             key={action.id}
@@ -382,7 +396,7 @@ export const TerminalCard: React.FC<TerminalCardProps> = ({
           type="button"
           className="quick-action-btn is-bootstrap"
           disabled={!isRunning}
-          title={`Reinjetar papel do bot e diretiva obrigatória: "${BOOTSTRAP_MEMORY_DIRECTIVE}"`}
+          title={`Reinjetar papel + diretiva: "${BOOTSTRAP_MEMORY_DIRECTIVE}"`}
           onClick={() => {
             onBootstrap(botId);
             termRef.current?.focus();
@@ -390,31 +404,44 @@ export const TerminalCard: React.FC<TerminalCardProps> = ({
         >
           Bootstrap
         </button>
+
+        {!showCardHeader && (
+          <>
+            <span className="quick-actions-spacer" />
+            {renderSessionControls()}
+          </>
+        )}
       </div>
 
-      {/* Contextual State Notice Strips (non-intrusive, zero chat rewriting) */}
+      {/* Contextual Strips (waiting_input, error, stopped) */}
       {session.state === 'waiting_input' && (
         <div className="terminal-notice-strip is-waiting">
           <span
             className="terminal-notice-text"
-            title={session.waitingReason ?? 'Aguardando confirmação interativa no terminal'}
+            title={session.waitingReason ?? 'Aguardando você confirmar no terminal'}
           >
-            ? Aguardando input: {session.waitingReason ?? 'Confirme no terminal [y/n]'}
+            ? Aguardando você: {session.waitingReason ?? 'Confirme no terminal [y/n]'}
           </span>
           <div style={{ display: 'flex', gap: '4px', flexShrink: 0 }}>
             <button
               type="button"
               className="quick-action-btn"
-              onClick={() => handleDirectPromptResponse('y')}
-              title="Enviar 'y' diretamente ao PTY"
+              onClick={() => {
+                onInput(botId, 'y');
+                termRef.current?.focus();
+              }}
+              title="Enviar 'y' ao terminal"
             >
               y
             </button>
             <button
               type="button"
               className="quick-action-btn is-danger"
-              onClick={() => handleDirectPromptResponse('n')}
-              title="Enviar 'n' diretamente ao PTY"
+              onClick={() => {
+                onInput(botId, 'n');
+                termRef.current?.focus();
+              }}
+              title="Enviar 'n' ao terminal"
             >
               n
             </button>
@@ -422,22 +449,14 @@ export const TerminalCard: React.FC<TerminalCardProps> = ({
         </div>
       )}
 
-      {session.state === 'handoff' && session.handoffTargetName && (
-        <div className="terminal-notice-strip is-handoff">
-          <span className="terminal-notice-text">
-            ⚡ Handoff lacônico enviado para {session.handoffTargetName} via .memoria/handoffs.log
-          </span>
-        </div>
-      )}
-
       {session.state === 'error' && (
         <div className="terminal-notice-strip is-error">
-          <span className="terminal-notice-text" title={session.errorMessage}>
-            ✕ {session.errorMessage ?? 'Erro ao iniciar processo PTY.'}
+          <span className="terminal-notice-text">
+            ✕ {session.errorMessage ?? 'Erro ao iniciar sessão.'}
           </span>
           {session.cliAvailable && (
             <button type="button" className="quick-action-btn" onClick={handleStartClick}>
-              Tentar novamente
+              Tentar Novamente
             </button>
           )}
         </div>
@@ -447,19 +466,27 @@ export const TerminalCard: React.FC<TerminalCardProps> = ({
         <div className="terminal-notice-strip is-stopped">
           <span className="terminal-notice-text">
             {session.cliAvailable
-              ? 'Sessão parada — clique em Iniciar para abrir o terminal PTY nativo.'
-              : `CLI "${session.config.cliProvider}" não detectado no PATH.`}
+              ? 'Parado — clique em ▶ Ativar ou envie uma mensagem abaixo para iniciar.'
+              : isCopilotLm
+                ? 'Instale a extensão GitHub Copilot Chat no VS Code.'
+                : `CLI "${session.config.cliProvider}" não encontrado no PATH (CMD).`}
           </span>
           {session.cliAvailable && (
             <button type="button" className="quick-action-btn" onClick={handleStartClick}>
-              ▶ Iniciar PTY
+              ▶ Ativar
             </button>
           )}
         </div>
       )}
 
-      {/* 100% Native xterm.js PTY Container */}
-      <div className="terminal-viewport-wrap" onClick={() => termRef.current?.focus()}>
+      {/* 100% Native xterm.js Terminal Viewport */}
+      <div
+        className="terminal-viewport-wrap"
+        onClick={() => {
+          onFocusCard(botId);
+          termRef.current?.focus();
+        }}
+      >
         <div ref={hostRef} className="terminal-xterm-host" />
       </div>
     </section>

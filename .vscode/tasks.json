@@ -1,20 +1,19 @@
 {
   "version": "2.0.0",
-  // No Windows as tasks rodam via cmd.exe: assim `npm` resolve para npm.cmd em vez de
-  // npm.ps1, que o PowerShell bloqueia quando a ExecutionPolicy é Restricted (padrão).
-  "windows": {
-    "options": {
-      "shell": {
-        "executable": "cmd.exe",
-        "args": ["/d", "/c"]
-      }
-    }
-  },
   "tasks": [
     {
       "label": "build:all",
       "type": "shell",
       "command": "npm run build",
+      "windows": {
+        "command": "npm.cmd run build",
+        "options": {
+          "shell": {
+            "executable": "cmd.exe",
+            "args": ["/d", "/c"]
+          }
+        }
+      },
       "group": {
         "kind": "build",
         "isDefault": true
@@ -25,6 +24,15 @@
       "label": "watch:ext",
       "type": "shell",
       "command": "npm run watch",
+      "windows": {
+        "command": "npm.cmd run watch",
+        "options": {
+          "shell": {
+            "executable": "cmd.exe",
+            "args": ["/d", "/c"]
+          }
+        }
+      },
       "isBackground": true,
       "problemMatcher": "$esbuild-watch"
     }

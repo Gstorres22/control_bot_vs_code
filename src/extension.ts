@@ -3,9 +3,11 @@ import { BotStore } from './services/botStore';
 import { CliDiscoveryService } from './services/cliDiscovery';
 import { HandoffEngine } from './services/handoffEngine';
 import { MemoryService } from './services/memoryService';
+import { loadNodePty } from './services/ptyLoader';
 import { PtyManager } from './services/ptyManager';
-import { DEFAULT_HANDOFF_CONFIG } from './shared/types';
-import { BotHubPanel, type BotHubPanelDeps } from './webview/BotHubPanel';
+import { DEFAULT_HANDOFF_CONFIG, type ExtToWebviewMessage } from './shared/types';
+import { PtyReplayBuffer, type BotHubServiceDeps } from './webview/BotHubController';
+import { BotHubViewProvider } from './webview/BotHubViewProvider';
 
 interface ExtensionRuntime {
   output: vscode.OutputChannel;
@@ -14,153 +16,11 @@ interface ExtensionRuntime {
   botStore: BotStore;
   ptyManager: PtyManager;
   handoffEngine: HandoffEngine;
-  sidebarProvider: BotHubSidebarProvider;
+  replayBuffer: PtyReplayBuffer;
+  viewProvider: BotHubViewProvider;
 }
 
 let activeRuntime: ExtensionRuntime | undefined;
-
-class SidebarItem extends vscode.TreeItem {
-  constructor(
-    label: string,
-    collapsibleState: vscode.TreeItemCollapsibleState,
-    options?: {
-      description?: string;
-      tooltip?: string;
-      iconId?: string;
-      command?: vscode.Command;
-      section?: 'clis' | 'bots';
-    }
-  ) {
-    super(label, collapsibleState);
-    this.description = options?.description;
-    this.tooltip = options?.tooltip;
-    if (options?.iconId) {
-      this.iconPath = new vscode.ThemeIcon(options.iconId);
-    }
-    if (options?.command) {
-      this.command = options.command;
-    }
-    this.section = options?.section;
-  }
-
-  public readonly section?: 'clis' | 'bots';
-}
-
-class BotHubSidebarProvider implements vscode.TreeDataProvider<SidebarItem>, vscode.Disposable {
-  private readonly emitter = new vscode.EventEmitter<SidebarItem | undefined | void>();
-  public readonly onDidChangeTreeData = this.emitter.event;
-
-  constructor(
-    private readonly cliDiscovery: CliDiscoveryService,
-    private readonly ptyManager: PtyManager
-  ) {}
-
-  public refresh(): void {
-    this.emitter.fire();
-  }
-
-  public getTreeItem(element: SidebarItem): vscode.TreeItem {
-    return element;
-  }
-
-  public getChildren(element?: SidebarItem): SidebarItem[] {
-    if (!element) {
-      const providers = this.cliDiscovery.getCached();
-      const available = providers.filter((p) => p.available).length;
-      const sessions = this.ptyManager.getSessions();
-      const running = sessions.filter(
-        (s) => s.state !== 'stopped' && s.state !== 'error'
-      ).length;
-
-      return [
-        new SidebarItem('Abrir Multi-CLI Bot Hub', vscode.TreeItemCollapsibleState.None, {
-          description: 'Painel Grok Bot',
-          iconId: 'hubot',
-          command: {
-            command: 'multiCliBotHub.openHub',
-            title: 'Abrir Multi-CLI Bot Hub',
-          },
-        }),
-        new SidebarItem('CLIs Detectados', vscode.TreeItemCollapsibleState.Expanded, {
-          description: `${available}/${providers.length || 5}`,
-          iconId: 'terminal',
-          section: 'clis',
-        }),
-        new SidebarItem('Bots Configurados', vscode.TreeItemCollapsibleState.Expanded, {
-          description: `${running}/${sessions.length} ativos`,
-          iconId: 'organization',
-          section: 'bots',
-        }),
-      ];
-    }
-
-    if (element.section === 'clis') {
-      const providers = this.cliDiscovery.getCached();
-      if (providers.length === 0) {
-        return [
-          new SidebarItem('Escaneando PATH...', vscode.TreeItemCollapsibleState.None, {
-            iconId: 'sync~spin',
-          }),
-        ];
-      }
-      return providers.map(
-        (provider) =>
-          new SidebarItem(provider.displayName, vscode.TreeItemCollapsibleState.None, {
-            description: provider.available ? provider.version || 'Disponível' : 'Não instalado',
-            tooltip: provider.resolvedPath ?? provider.binaryCandidates.join(', '),
-            iconId: provider.available ? 'pass-filled' : 'circle-slash',
-            command: {
-              command: 'multiCliBotHub.openHub',
-              title: 'Abrir Multi-CLI Bot Hub',
-            },
-          })
-      );
-    }
-
-    if (element.section === 'bots') {
-      const sessions = this.ptyManager.getSessions();
-      if (sessions.length === 0) {
-        return [
-          new SidebarItem('Nenhum bot configurado', vscode.TreeItemCollapsibleState.None, {
-            description: 'Clique para criar',
-            iconId: 'add',
-            command: {
-              command: 'multiCliBotHub.openHub',
-              title: 'Abrir Multi-CLI Bot Hub',
-            },
-          }),
-        ];
-      }
-      return sessions.map(
-        (session) =>
-          new SidebarItem(session.config.name, vscode.TreeItemCollapsibleState.None, {
-            description: `${session.config.cliProvider} · ${session.state}`,
-            tooltip: session.config.role || session.config.flags,
-            iconId:
-              session.state === 'working'
-                ? 'sync~spin'
-                : session.state === 'waiting_input'
-                  ? 'bell-dot'
-                  : session.state === 'error'
-                    ? 'error'
-                    : session.state === 'stopped'
-                      ? 'debug-stop'
-                      : 'vm-running',
-            command: {
-              command: 'multiCliBotHub.openHub',
-              title: 'Abrir Multi-CLI Bot Hub',
-            },
-          })
-      );
-    }
-
-    return [];
-  }
-
-  public dispose(): void {
-    this.emitter.dispose();
-  }
-}
 
 function getWorkspaceRoot(): string | undefined {
   return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
@@ -189,8 +49,23 @@ function readExtensionSettings(): {
   };
 }
 
-export async function activate(context: vscode.ExtensionContext): Promise<void> {
+export interface MultiCliBotHubApi {
+  readonly cliDiscovery: CliDiscoveryService;
+  readonly memoryService: MemoryService;
+  readonly botStore: BotStore;
+  readonly ptyManager: PtyManager;
+  readonly handoffEngine: HandoffEngine;
+  readonly viewProvider: BotHubViewProvider;
+  readonly loadNodePty: typeof loadNodePty;
+  readonly ensureInitialDiscovery: () => Promise<void>;
+}
+
+export async function activate(
+  context: vscode.ExtensionContext
+): Promise<MultiCliBotHubApi> {
   const output = vscode.window.createOutputChannel('Multi-CLI Bot Hub');
+  output.appendLine('[Extension] Ativando Multi-CLI Bot Hub...');
+
   const settings = readExtensionSettings();
   const workspaceRoot = getWorkspaceRoot();
 
@@ -201,6 +76,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     botStore,
     cliDiscovery,
     getWorkspaceRoot,
+    memoryService,
+    log: (line: string) => output.appendLine(line),
   });
   const handoffEngine = new HandoffEngine({
     botStore,
@@ -211,16 +88,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       autoDetectInPty: settings.autoDetectHandoffs,
     },
   });
-  const sidebarProvider = new BotHubSidebarProvider(cliDiscovery, ptyManager);
+  const replayBuffer = new PtyReplayBuffer();
 
-  activeRuntime = {
-    output,
-    cliDiscovery,
-    memoryService,
-    botStore,
-    ptyManager,
-    handoffEngine,
-    sidebarProvider,
+  const broadcastToViews = (message: ExtToWebviewMessage): void => {
+    activeRuntime?.viewProvider.postMessage(message);
+  };
+
+  const refreshAllViews = async (): Promise<void> => {
+    await activeRuntime?.viewProvider.pushFullState(false);
   };
 
   // Initialize shared .memoria/ workspace storage automatically if enabled
@@ -232,21 +107,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     });
   }
 
-  // Run initial CLI auto-discovery asynchronously without blocking activation
+  // Run initial provider discovery (native CLIs via CMD/PATH + GitHub Copilot via VS Code extension/LM)
   let initialDiscoveryPromise: Promise<void> | undefined = cliDiscovery
     .discoverAll()
     .then((providers) => {
-      const available = providers.filter((p) => p.available).map((p) => p.id);
+      const summary = providers
+        .filter((p) => p.available)
+        .map((p) => `${p.id}[${p.transport ?? 'pty'}]`)
+        .join(', ');
       output.appendLine(
-        `[CliDiscovery] CLIs disponíveis (${available.length}/${providers.length}): ${available.join(', ') || 'nenhum'}`
+        `[CliDiscovery] Provedores disponíveis (${providers.filter((p) => p.available).length}/${providers.length}): ${summary || 'nenhum'}`
       );
-      ptyManager.syncWithStore();
-      sidebarProvider.refresh();
-      const currentPanel = BotHubPanel.getCurrent();
-      if (currentPanel) {
-        currentPanel.postMessage({ type: 'cli:discovered', providers });
-        currentPanel.postMessage({ type: 'bot:sessionsSync', sessions: ptyManager.getSessions() });
-      }
+      const sessions = ptyManager.syncWithStore();
+      broadcastToViews({ type: 'cli:discovered', providers });
+      broadcastToViews({ type: 'bot:sessionsSync', sessions });
     })
     .catch((error) => {
       output.appendLine(
@@ -263,59 +137,86 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }
   };
 
-  const panelDeps: BotHubPanelDeps = {
+  const serviceDeps: BotHubServiceDeps = {
     extensionUri: context.extensionUri,
+    output,
     cliDiscovery,
     botStore,
     memoryService,
     ptyManager,
     handoffEngine,
+    replayBuffer,
     ensureInitialDiscovery,
     getWorkspaceRoot,
     getWorkspaceName,
-    onPanelDisposed: () => {
-      sidebarProvider.refresh();
-    },
   };
+
+  const viewProvider = new BotHubViewProvider(serviceDeps);
+
+  activeRuntime = {
+    output,
+    cliDiscovery,
+    memoryService,
+    botStore,
+    ptyManager,
+    handoffEngine,
+    replayBuffer,
+    viewProvider,
+  };
+
+  const statusBarItem = vscode.window.createStatusBarItem(
+    vscode.StatusBarAlignment.Right,
+    100
+  );
+  statusBarItem.text = '$(hubot) Bot Hub';
+  statusBarItem.tooltip = 'Abrir Multi-CLI Bot Hub na Barra Lateral Direita';
+  statusBarItem.command = 'multiCliBotHub.openHub';
+  statusBarItem.show();
 
   context.subscriptions.push(
     output,
-    sidebarProvider,
-    vscode.window.registerTreeDataProvider('multiCliBotHub.launcherView', sidebarProvider),
+    statusBarItem,
+    viewProvider,
+    vscode.window.registerWebviewViewProvider(BotHubViewProvider.viewType, viewProvider, {
+      webviewOptions: {
+        retainContextWhenHidden: true,
+      },
+    }),
+    ptyManager.onPtyData(({ botId, data }) => {
+      replayBuffer.append(botId, data);
+    }),
     botStore.onDidChange(() => {
       ptyManager.syncWithStore();
-      sidebarProvider.refresh();
     }),
-    ptyManager.onSessionChange(() => {
-      sidebarProvider.refresh();
-    }),
-    vscode.commands.registerCommand('multiCliBotHub.openHub', () => {
-      BotHubPanel.createOrShow(panelDeps);
+    vscode.commands.registerCommand('multiCliBotHub.openHub', async () => {
+      try {
+        await vscode.commands.executeCommand(`${BotHubViewProvider.viewType}.focus`);
+      } catch (error) {
+        output.appendLine(
+          `[Extension] Fallback ao focar ${BotHubViewProvider.viewType}: ${error instanceof Error ? error.message : String(error)}`
+        );
+        await vscode.commands.executeCommand('workbench.action.toggleAuxiliaryBar');
+      }
     }),
     vscode.commands.registerCommand('multiCliBotHub.refreshClis', async () => {
       const providers = await cliDiscovery.discoverAll();
       const sessions = ptyManager.syncWithStore();
-      sidebarProvider.refresh();
-
-      const currentPanel = BotHubPanel.getCurrent();
-      if (currentPanel) {
-        currentPanel.postMessage({ type: 'cli:discovered', providers });
-        currentPanel.postMessage({ type: 'bot:sessionsSync', sessions });
-      }
+      broadcastToViews({ type: 'cli:discovered', providers });
+      broadcastToViews({ type: 'bot:sessionsSync', sessions });
 
       const availableNames = providers.filter((p) => p.available).map((p) => p.displayName);
+      output.appendLine(
+        `[CliDiscovery] Comando refreshClis: ${availableNames.join(', ') || 'nenhum disponível'}`
+      );
       void vscode.window.showInformationMessage(
         availableNames.length > 0
-          ? `Multi-CLI Bot Hub: ${availableNames.length} CLIs detectados (${availableNames.join(', ')}).`
-          : 'Multi-CLI Bot Hub: Nenhum CLI suportado encontrado no PATH.'
+          ? `Multi-CLI Bot Hub: ${availableNames.length} provedores prontos (${availableNames.join(', ')}).`
+          : 'Multi-CLI Bot Hub: Nenhum CLI ou extensão GitHub Copilot detectado.'
       );
     }),
     vscode.commands.registerCommand('multiCliBotHub.resetHandoffLock', () => {
       const turnLock = handoffEngine.resetTurnLock();
-      const currentPanel = BotHubPanel.getCurrent();
-      if (currentPanel) {
-        currentPanel.postMessage({ type: 'handoff:turnLockUpdate', turnLock });
-      }
+      broadcastToViews({ type: 'handoff:turnLockUpdate', turnLock });
       void vscode.window.showInformationMessage('Multi-CLI Bot Hub: Trava de Turnos resetada.');
     }),
     vscode.workspace.onDidChangeConfiguration((event) => {
@@ -327,10 +228,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         maxChainedHandoffs: next.maxChainedHandoffs,
         autoDetectInPty: next.autoDetectHandoffs,
       });
-      const currentPanel = BotHubPanel.getCurrent();
-      if (currentPanel) {
-        void currentPanel.pushFullState();
-      }
+      void refreshAllViews();
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
       const nextRoot = getWorkspaceRoot();
@@ -343,10 +241,29 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         });
       }
     }),
+    vscode.extensions.onDidChange(() => {
+      // Automatically re-detect GitHub Copilot extension availability if extensions change
+      void cliDiscovery.discoverAll().then((providers) => {
+        const sessions = ptyManager.syncWithStore();
+        broadcastToViews({ type: 'cli:discovered', providers });
+        broadcastToViews({ type: 'bot:sessionsSync', sessions });
+      });
+    }),
     new vscode.Disposable(() => {
       void cleanupRuntime();
     })
   );
+
+  return {
+    cliDiscovery,
+    memoryService,
+    botStore,
+    ptyManager,
+    handoffEngine,
+    viewProvider,
+    loadNodePty,
+    ensureInitialDiscovery,
+  };
 }
 
 function safeDispose(disposable: { dispose(): void }): void {
@@ -364,7 +281,7 @@ async function cleanupRuntime(): Promise<void> {
   }
   activeRuntime = undefined;
 
-  BotHubPanel.disposeCurrent();
+  safeDispose(runtime.viewProvider);
 
   try {
     await runtime.ptyManager.disposeAll();
@@ -372,11 +289,11 @@ async function cleanupRuntime(): Promise<void> {
     // Best-effort process cleanup
   }
 
+  runtime.replayBuffer.clearAll();
   safeDispose(runtime.handoffEngine);
   safeDispose(runtime.memoryService);
   safeDispose(runtime.botStore);
   safeDispose(runtime.ptyManager);
-  safeDispose(runtime.sidebarProvider);
   safeDispose(runtime.output);
 }
 
