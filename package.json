@@ -1,0 +1,202 @@
+{
+  "name": "multi-cli-bot-hub",
+  "displayName": "Multi-CLI Bot Hub",
+  "description": "Orquestrador visual multi-CLI estilo Grok Bot com terminais PTY nativos, memória compartilhada .memoria/ e protocolo de handoff lacônico com Trava de Turnos.",
+  "version": "0.1.0",
+  "publisher": "control-bot",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other",
+    "Machine Learning",
+    "Visualization"
+  ],
+  "keywords": [
+    "claude",
+    "codex",
+    "copilot",
+    "antigravity",
+    "devin",
+    "agent",
+    "terminal",
+    "pty",
+    "multi-cli"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onStartupFinished",
+    "onCommand:multiCliBotHub.openHub",
+    "onCommand:multiCliBotHub.refreshClis",
+    "onCommand:multiCliBotHub.resetHandoffLock",
+    "onView:multiCliBotHub.launcherView"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "multiCliBotHub.openHub",
+        "title": "Multi-CLI Bot Hub: Abrir Hub de Bots",
+        "icon": "$(hubot)"
+      },
+      {
+        "command": "multiCliBotHub.refreshClis",
+        "title": "Multi-CLI Bot Hub: Re-escanear CLIs no PATH",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "multiCliBotHub.resetHandoffLock",
+        "title": "Multi-CLI Bot Hub: Resetar Trava de Turnos",
+        "icon": "$(unlock)"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "multiCliBotHub",
+          "title": "Multi-CLI Bot Hub",
+          "icon": "$(hubot)"
+        }
+      ]
+    },
+    "views": {
+      "multiCliBotHub": [
+        {
+          "id": "multiCliBotHub.launcherView",
+          "name": "Bot Hub"
+        }
+      ]
+    },
+    "menus": {
+      "view/title": [
+        {
+          "command": "multiCliBotHub.openHub",
+          "when": "view == multiCliBotHub.launcherView",
+          "group": "navigation"
+        },
+        {
+          "command": "multiCliBotHub.refreshClis",
+          "when": "view == multiCliBotHub.launcherView",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Multi-CLI Bot Hub",
+      "properties": {
+        "multiCliBotHub.maxChainedHandoffs": {
+          "type": "number",
+          "default": 2,
+          "minimum": 1,
+          "maximum": 10,
+          "description": "Limite máximo de handoffs automáticos encadeados entre bots antes de acionar a Trava de Turnos."
+        },
+        "multiCliBotHub.autoInitializeMemoria": {
+          "type": "boolean",
+          "default": true,
+          "description": "Cria automaticamente a pasta .memoria/ (contexto_geral.md, handoffs.log, pendencias.md) e protege em .git/info/exclude ao abrir o workspace."
+        },
+        "multiCliBotHub.autoDetectHandoffs": {
+          "type": "boolean",
+          "default": true,
+          "description": "Detecta automaticamente diretivas @bot de handoff na saída PTY e despacha respeitando a Trava de Turnos."
+        },
+        "multiCliBotHub.bots": {
+          "type": "array",
+          "default": [],
+          "description": "Lista configurada de bots (workspace/global) gerenciada pelo Multi-CLI Bot Hub.",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "name",
+              "avatar",
+              "accentColor",
+              "cliProvider",
+              "flags",
+              "role",
+              "scope"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "avatar": {
+                "type": "string",
+                "enum": [
+                  "grok-orb",
+                  "cyber-visor",
+                  "neon-fox",
+                  "pixel-core",
+                  "astro-bot"
+                ]
+              },
+              "accentColor": {
+                "type": "string"
+              },
+              "cliProvider": {
+                "type": "string",
+                "enum": [
+                  "claude",
+                  "codex",
+                  "copilot",
+                  "antigravity",
+                  "devin"
+                ]
+              },
+              "flags": {
+                "type": "string"
+              },
+              "role": {
+                "type": "string"
+              },
+              "scope": {
+                "type": "string",
+                "enum": [
+                  "workspace",
+                  "global"
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "npm run build:ext && npm run build:webview",
+    "build:ext": "node esbuild.config.mjs",
+    "build:webview": "vite build",
+    "dev:webview": "vite",
+    "preview:webview": "vite preview",
+    "watch": "node esbuild.config.mjs --watch",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.webview.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "rebuild:electron": "npx @electron/rebuild -f -w node-pty",
+    "vscode:prepublish": "npm run build"
+  },
+  "dependencies": {
+    "node-pty": "^1.0.0"
+  },
+  "devDependencies": {
+    "@electron/rebuild": "^3.7.0",
+    "@types/node": "^20.17.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@types/vscode": "^1.85.0",
+    "@vitejs/plugin-react": "^4.3.3",
+    "@xterm/addon-fit": "^0.10.0",
+    "@xterm/addon-web-links": "^0.11.0",
+    "@xterm/xterm": "^5.5.0",
+    "esbuild": "^0.24.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11",
+    "vitest": "^2.1.6"
+  }
+}
