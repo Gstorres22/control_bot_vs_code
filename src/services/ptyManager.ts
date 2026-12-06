@@ -79,6 +79,13 @@ export interface PtyManagerOptions {
   handoffDurationMs?: number;
   /** Output must be quiet this long before a queued chat prompt is typed into the CLI (default 1200ms) */
   promptReadyQuietMs?: number;
+  /**
+   * Extra CLI args the hub injects at spawn time (e.g. `--mcp-config` connecting Claude Code to
+   * the hub MCP server). Errors are logged and the bot starts without them.
+   */
+  getHubLaunchArgs?: (bot: BotConfig, provider: CliProviderInfo) => Promise<string[]> | string[];
+  /** Roster/protocol text appended to GitHub Copilot (vscode.lm) bots' system preamble */
+  getHubRosterText?: (bot: BotConfig) => string;
   /** Delay between writing the prompt text and the Enter key (default 120ms) */
   promptSubmitDelayMs?: number;
   /** If a freshly started CLI prints nothing for this long, queued prompts are sent anyway (default 8000ms) */
@@ -304,14 +311,20 @@ export function resolveSpawnInvocation(
   provider: Pick<CliProviderInfo, 'spawnCommand' | 'resolvedPath' | 'spawnBaseArgs'>,
   rawFlags: string,
   platform: NodeJS.Platform = process.platform,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  /** Hub-injected args (e.g. MCP config) placed before the user's own flags */
+  hubArgs: readonly string[] = []
 ): { command: string; args: string[] } {
   const binary = provider.spawnCommand ?? provider.resolvedPath;
   if (!binary) {
     throw new Error('Caminho do binário CLI não resolvido.');
   }
 
-  const combinedArgs = [...(provider.spawnBaseArgs ?? []), ...parseCliFlags(rawFlags)];
+  const combinedArgs = [
+    ...(provider.spawnBaseArgs ?? []),
+    ...hubArgs,
+    ...parseCliFlags(rawFlags),
+  ];
 
   if (platform === 'win32') {
     const lower = binary.toLowerCase();
@@ -706,6 +719,10 @@ interface ManagedBotRuntime {
   startedAt: number;
   /** Last dialog reported as blocking queued prompts (avoids repeated logs) */
   blockedBy?: string;
+  /** The CLI enabled bracketed paste mode (ESC[?2004h) */
+  bracketedPaste: boolean;
+  /** Serializes prompt writes (text, pause, Enter) for this bot */
+  writeChain: Promise<void>;
 }
 
 function clampDimensions(cols?: number, rows?: number): { cols: number; rows: number } {
@@ -766,6 +783,8 @@ export class PtyManager implements vscode.Disposable {
   private readonly promptReadyQuietMs: number;
   private readonly promptSubmitDelayMs: number;
   private readonly promptSilentStartMs: number;
+  private readonly getHubLaunchArgs?: PtyManagerOptions['getHubLaunchArgs'];
+  private readonly getHubRosterText?: PtyManagerOptions['getHubRosterText'];
   private readonly platform: NodeJS.Platform;
   private readonly env: NodeJS.ProcessEnv;
   private readonly terminateTree: ProcessTreeKiller;
@@ -796,6 +815,8 @@ export class PtyManager implements vscode.Disposable {
     this.promptReadyQuietMs = options.promptReadyQuietMs ?? DEFAULT_PROMPT_READY_QUIET_MS;
     this.promptSubmitDelayMs = options.promptSubmitDelayMs ?? DEFAULT_PROMPT_SUBMIT_DELAY_MS;
     this.promptSilentStartMs = options.promptSilentStartMs ?? DEFAULT_PROMPT_SILENT_START_MS;
+    this.getHubLaunchArgs = options.getHubLaunchArgs;
+    this.getHubRosterText = options.getHubRosterText;
     this.platform = options.platform ?? process.platform;
     this.env = options.env ?? process.env;
     this.terminateTree =
@@ -803,6 +824,20 @@ export class PtyManager implements vscode.Disposable {
       ((proc, plat) => terminateProcessTree(proc, { platform: plat }));
 
     this.syncWithStore();
+  }
+
+  private async resolveHubLaunchArgs(bot: BotConfig, provider: CliProviderInfo): Promise<string[]> {
+    if (!this.getHubLaunchArgs) {
+      return [];
+    }
+    try {
+      return await this.getHubLaunchArgs(bot, provider);
+    } catch (error) {
+      this.log?.(
+        `[PtyManager] Integração com o hub indisponível para ${bot.name} (iniciando sem ela): ${error instanceof Error ? error.message : String(error)}`
+      );
+      return [];
+    }
   }
 
   private getOrCreateRuntime(config: BotConfig): ManagedBotRuntime {
@@ -831,6 +866,8 @@ export class PtyManager implements vscode.Disposable {
       lastOutputAt: 0,
       outputSinceInput: '',
       startedAt: 0,
+      bracketedPaste: false,
+      writeChain: Promise.resolve(),
     };
 
     this.runtimes.set(config.id, runtime);
@@ -972,12 +1009,23 @@ export class PtyManager implements vscode.Disposable {
 
     let invocation: { command: string; args: string[] };
     try {
-      invocation = resolveSpawnInvocation(provider, bot.flags, this.platform, this.env);
+      invocation = resolveSpawnInvocation(
+        provider,
+        bot.flags,
+        this.platform,
+        this.env,
+        await this.resolveHubLaunchArgs(bot, provider)
+      );
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       this.log?.(`[PtyManager] Erro ao resolver invocação para ${bot.name}: ${msg}`);
       runtime.tracker.markError(msg);
       this.emitTerminalDiagnostic(botId, msg);
+      return this.buildSnapshot(runtime);
+    }
+
+    // Another startBot() may have spawned this bot while hub launch args were being prepared
+    if (runtime.pty || this.disposed) {
       return this.buildSnapshot(runtime);
     }
 
@@ -1025,6 +1073,7 @@ export class PtyManager implements vscode.Disposable {
     runtime.lastOutputAt = 0;
     runtime.outputSinceInput = '';
     runtime.blockedBy = undefined;
+    runtime.bracketedPaste = false;
     runtime.tracker.markStarted();
 
     const dataDisposable = ptyProcess.onData((data) => {
@@ -1034,6 +1083,11 @@ export class PtyManager implements vscode.Disposable {
 
       runtime.lastOutputAt = Date.now();
       runtime.outputSinceInput = (runtime.outputSinceInput + data).slice(-MAX_OUTPUT_SINCE_INPUT_CHARS);
+      const pasteOn = data.lastIndexOf('\x1b[?2004h');
+      const pasteOff = data.lastIndexOf('\x1b[?2004l');
+      if (pasteOn !== pasteOff) {
+        runtime.bracketedPaste = pasteOn > pasteOff;
+      }
       runtime.tracker.onOutputChunk(data);
       this.dataEmitter.fire({ botId, data });
 
@@ -1117,6 +1171,7 @@ export class PtyManager implements vscode.Disposable {
       memoryService: this.memoryService,
       adapter: this.copilotLmAdapter,
       log: this.log,
+      getHubRosterText: this.getHubRosterText ? () => this.getHubRosterText!(bot) : undefined,
       onModelChange: (modelLabel) => {
         if (runtime.generation !== generation) {
           return;
@@ -1397,36 +1452,48 @@ export class PtyManager implements vscode.Disposable {
     if (!proc) {
       return { ok: false, error: 'sessão não está ativa' };
     }
+    // The role/memory bootstrap goes first, through the same submit path, instead of being typed
+    // on top of the user's message later by the auto-bootstrap timer.
+    if (!runtime.bootstrapSent && this.bootstrapDelayMs >= 0) {
+      runtime.bootstrapSent = true;
+      this.clearBootstrapTimer(runtime);
+      runtime.pendingPrompts.unshift(buildBootstrapPrompt(runtime.config));
+    }
+
     const prompts = runtime.pendingPrompts.splice(0);
     runtime.blockedBy = undefined;
     runtime.outputSinceInput = '';
     const generation = runtime.generation;
-    let chain = Promise.resolve();
-    try {
-      for (const text of prompts) {
-        chain = chain.then(async () => {
-          if (runtime.generation !== generation || runtime.pty !== proc) {
-            return;
-          }
-          runtime.tracker.onUserInput(`${text}\r`);
-          proc.write(text);
-          await new Promise((resolve) => setTimeout(resolve, this.promptSubmitDelayMs));
-          if (runtime.generation !== generation || runtime.pty !== proc) {
-            return;
-          }
-          proc.write('\r');
-          await new Promise((resolve) => setTimeout(resolve, this.promptSubmitDelayMs));
-        });
-      }
-      chain.catch((error) => {
+    const isCurrent = () => runtime.generation === generation && runtime.pty === proc;
+
+    for (const text of prompts) {
+      // One write chain per bot so prompts sent close together never interleave text and Enter
+      runtime.writeChain = runtime.writeChain.then(async () => {
+        if (!isCurrent()) {
+          return;
+        }
+        runtime.tracker.onUserInput(`${text}\r`);
+        // Bracketed paste (enabled by the app via ESC[?2004h) marks exactly where the text ends,
+        // so the following Enter submits. Without it, TUIs such as Claude Code treat a long chunk
+        // as a paste and swallow an Enter that arrives too soon as a newline.
+        const bracketed = runtime.bracketedPaste;
+        proc.write(bracketed ? `\x1b[200~${text}\x1b[201~` : text);
+        const submitDelay = bracketed
+          ? this.promptSubmitDelayMs
+          : Math.max(this.promptSubmitDelayMs, Math.min(800, this.promptSubmitDelayMs + text.length * 2));
+        await new Promise((resolve) => setTimeout(resolve, submitDelay));
+        if (!isCurrent()) {
+          return;
+        }
+        proc.write('\r');
+        await new Promise((resolve) => setTimeout(resolve, this.promptSubmitDelayMs));
+      }).catch((error) => {
         this.log?.(
           `[PtyManager] Erro ao escrever no PTY de ${runtime.config.name}: ${error instanceof Error ? error.message : String(error)}`
         );
       });
-      return { ok: true };
-    } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
+    return { ok: true };
   }
 
   private dropPendingPrompts(runtime: ManagedBotRuntime, reason: string): void {
@@ -1498,14 +1565,14 @@ export class PtyManager implements vscode.Disposable {
       return true;
     }
 
-    const prompt = buildBootstrapPrompt(runtime.config);
-    try {
-      runtime.bootstrapSent = true;
-      runtime.pty.write(`${prompt}\r`);
-      return true;
-    } catch {
-      return false;
+    // Same submit path as chat prompts (readiness gate, bracketed paste, serialized writes)
+    runtime.bootstrapSent = true;
+    runtime.pendingPrompts.unshift(buildBootstrapPrompt(runtime.config));
+    if (!this.getPromptBlocker(runtime) && this.isReadyForPrompt(runtime)) {
+      return this.flushPendingPrompts(runtime).ok;
     }
+    this.schedulePromptFlush(runtime, runtime.generation, this.promptReadyQuietMs);
+    return true;
   }
 
   public triggerHandoffState(

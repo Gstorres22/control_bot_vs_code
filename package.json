@@ -103,6 +103,11 @@
           "default": true,
           "description": "Detecta automaticamente diretivas @bot de handoff na saída PTY e despacha respeitando a Trava de Turnos."
         },
+        "multiCliBotHub.mcp.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Conecta bots Claude Code ao servidor MCP local do hub (127.0.0.1), com as ferramentas list_bots e send_to_bot para conversarem com os outros bots. Vale para bots iniciados depois da mudança."
+        },
         "multiCliBotHub.bots": {
           "type": "array",
           "default": [],

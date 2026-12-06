@@ -2,10 +2,21 @@ import * as vscode from 'vscode';
 import { BotStore } from './services/botStore';
 import { CliDiscoveryService } from './services/cliDiscovery';
 import { HandoffEngine } from './services/handoffEngine';
+import {
+  buildClaudeHubArgs,
+  buildCopilotRosterText,
+  getProviderLabel,
+  isHubMcpCapable,
+} from './services/hubIntegration';
+import { HubMcpServer, type HubMcpSendResult } from './services/hubMcpServer';
 import { MemoryService } from './services/memoryService';
 import { loadNodePty } from './services/ptyLoader';
 import { PtyManager } from './services/ptyManager';
-import { DEFAULT_HANDOFF_CONFIG, type ExtToWebviewMessage } from './shared/types';
+import {
+  DEFAULT_HANDOFF_CONFIG,
+  type BotConfig,
+  type ExtToWebviewMessage,
+} from './shared/types';
 import { PtyReplayBuffer, type BotHubServiceDeps } from './webview/BotHubController';
 import { BotHubViewProvider } from './webview/BotHubViewProvider';
 
@@ -49,12 +60,17 @@ function readExtensionSettings(): {
   };
 }
 
+function isHubMcpEnabled(): boolean {
+  return vscode.workspace.getConfiguration('multiCliBotHub').get<boolean>('mcp.enabled', true);
+}
+
 export interface MultiCliBotHubApi {
   readonly cliDiscovery: CliDiscoveryService;
   readonly memoryService: MemoryService;
   readonly botStore: BotStore;
   readonly ptyManager: PtyManager;
   readonly handoffEngine: HandoffEngine;
+  readonly hubMcpServer: HubMcpServer;
   readonly viewProvider: BotHubViewProvider;
   readonly loadNodePty: typeof loadNodePty;
   readonly ensureInitialDiscovery: () => Promise<void>;
@@ -72,12 +88,33 @@ export async function activate(
   const cliDiscovery = new CliDiscoveryService();
   const memoryService = new MemoryService(workspaceRoot);
   const botStore = new BotStore(context, cliDiscovery);
+  const log = (line: string): void => output.appendLine(line);
+  const providerLabel = (bot: BotConfig): string =>
+    getProviderLabel(bot, (id) => cliDiscovery.getProvider(id));
+
+  // Hub MCP server: lets MCP-capable CLIs (Claude Code) list bots and message each other
+  // through the hub. Created lazily on the first bot spawn; bound to 127.0.0.1 only.
+  let hubMcpServer: HubMcpServer;
+
   const ptyManager = new PtyManager({
     botStore,
     cliDiscovery,
     getWorkspaceRoot,
     memoryService,
-    log: (line: string) => output.appendLine(line),
+    log,
+    getHubLaunchArgs: async (bot) => {
+      if (!isHubMcpEnabled() || !isHubMcpCapable(bot.cliProvider)) {
+        return [];
+      }
+      const args = await buildClaudeHubArgs(bot, {
+        server: hubMcpServer,
+        storageDir: context.globalStorageUri.fsPath,
+      });
+      log(`[HubMCP] ${bot.name} conectado ao servidor MCP do hub (${hubMcpServer.getUrl()}).`);
+      return args;
+    },
+    getHubRosterText: (bot) =>
+      buildCopilotRosterText(bot, botStore.listBots(), providerLabel),
   });
   const handoffEngine = new HandoffEngine({
     botStore,
@@ -86,6 +123,54 @@ export async function activate(
     initialConfig: {
       maxChainedHandoffs: settings.maxChainedHandoffs,
       autoDetectInPty: settings.autoDetectHandoffs,
+    },
+    getReplyChannel: (bot) =>
+      isHubMcpEnabled() && isHubMcpCapable(bot.cliProvider) ? 'mcp' : 'text',
+    log,
+  });
+
+  hubMcpServer = new HubMcpServer({
+    listBots: () => botStore.listBots(),
+    getBot: (id) => botStore.getBot(id),
+    getBotState: (id) => ptyManager.getSession(id)?.state,
+    getProviderLabel: providerLabel,
+    log,
+    version: String((context.extension?.packageJSON as { version?: string } | undefined)?.version ?? '0.0.0'),
+    sendToBot: async (fromBotId, toHandle, message): Promise<HubMcpSendResult> => {
+      const result = await handoffEngine.dispatchHandoff({
+        fromBotId,
+        toBotHandle: toHandle,
+        action: message,
+        source: 'mcp',
+      });
+      if (!result.ok) {
+        const handles = botStore
+          .listBots()
+          .filter((b) => b.id !== fromBotId)
+          .map((b) => b.name)
+          .join(', ');
+        return {
+          ok: false,
+          detail: `${result.error ?? 'Falha ao enviar a mensagem.'}${handles ? ` Bots disponíveis: ${handles}.` : ''}`,
+        };
+      }
+      const target = result.event?.toBotName ?? toHandle;
+      if (result.queued && result.blockedBy) {
+        return {
+          ok: true,
+          detail: `Mensagem enviada a ${target}, que está aguardando uma confirmação no terminal ("${result.blockedBy}"). Ela será entregue depois que o usuário responder.`,
+        };
+      }
+      if (result.queued) {
+        return {
+          ok: true,
+          detail: `Mensagem enviada a ${target}, que ainda está iniciando; ele a recebe assim que estiver pronto. A resposta, se houver, chegará como nova mensagem no seu terminal.`,
+        };
+      }
+      return {
+        ok: true,
+        detail: `Mensagem entregue a ${target}. A resposta, se houver, chegará como nova mensagem no seu terminal.`,
+      };
     },
   });
   const replayBuffer = new PtyReplayBuffer();
@@ -251,7 +336,8 @@ export async function activate(
     }),
     new vscode.Disposable(() => {
       void cleanupRuntime();
-    })
+    }),
+    new vscode.Disposable(() => hubMcpServer.dispose())
   );
 
   return {
@@ -260,6 +346,7 @@ export async function activate(
     botStore,
     ptyManager,
     handoffEngine,
+    hubMcpServer,
     viewProvider,
     loadNodePty,
     ensureInitialDiscovery,

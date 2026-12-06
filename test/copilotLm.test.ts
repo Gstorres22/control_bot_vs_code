@@ -365,6 +365,11 @@ describe('copilotLmSession — flag parsing, commands, streaming, cancellation &
       copilotLmAdapter: adapter,
       bootstrapDelayMs: -1,
       workingDebounceMs: 80,
+      // Handoffs are delivered through sendPrompt, which waits for the target CLI to be ready;
+      // the fake @coder PTY prints nothing, so use short readiness windows
+      promptSilentStartMs: 20,
+      promptReadyQuietMs: 20,
+      promptSubmitDelayMs: 1,
       terminateTree: async () => undefined,
     });
 
@@ -389,7 +394,7 @@ describe('copilotLmSession — flag parsing, commands, streaming, cancellation &
     expect(result.ok).toBe(true);
     expect(result.session?.activeModel).toBe('gpt-4o');
 
-    await flush(60);
+    await flush(250);
 
     expect(coderWrites.some((w) => w.includes('[Handoff de @revisor]'))).toBe(true);
     expect(coderWrites.some((w) => w.includes('Corrigir validação de token'))).toBe(true);

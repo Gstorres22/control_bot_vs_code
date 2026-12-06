@@ -157,7 +157,11 @@ export interface BotSessionSnapshot {
   activeModel?: string;
 }
 
-export type HandoffSource = 'user' | 'auto';
+/**
+ * `user` = manual handoff from the UI, `auto` = `@bot` directive detected in terminal output,
+ * `mcp` = bot called the hub MCP tool `send_to_bot`. `auto` and `mcp` count toward the Turn Lock.
+ */
+export type HandoffSource = 'user' | 'auto' | 'mcp';
 
 export interface HandoffEvent {
   id: string;
@@ -211,6 +215,10 @@ export interface HandoffDispatchResult {
   event?: HandoffEvent;
   turnLock: TurnLockState;
   error?: string;
+  /** Delivered to the target's queue: it is still starting or showing a dialog */
+  queued?: boolean;
+  /** Dialog currently blocking the target (when queued) */
+  blockedBy?: string;
 }
 
 export type MemoryFileName = 'contexto_geral.md' | 'handoffs.log' | 'pendencias.md';

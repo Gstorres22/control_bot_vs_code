@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   HandoffEngine,
   TurnLockController,
+  formatBotToBotMessage,
   formatHandoffLogEntry,
   formatLaconicHandoffCommand,
   parseHandoffDirectiveFromLine,
@@ -87,11 +88,7 @@ function createHarness(options?: {
     },
   };
 
-  const ptyManager: HandoffPtyManagerLike = {
-    onPtyData: dataEmitter.event,
-    onPtyExit: exitEmitter.event,
-    isRunning: (botId) => running.has(botId),
-    startBot: vi.fn(async (botId: string): Promise<BotSessionSnapshot> => {
+  const startBot = vi.fn(async (botId: string): Promise<BotSessionSnapshot> => {
       const config = bots.find((b) => b.id === botId)!;
       if (options?.autoStartSucceeds === false) {
         return {
@@ -110,13 +107,23 @@ function createHarness(options?: {
         lastActivityAt: Date.now(),
         cliAvailable: true,
       };
-    }),
-    write: vi.fn((botId: string, data: string) => {
+    });
+
+  const ptyManager: HandoffPtyManagerLike & { startBot: typeof startBot } = {
+    onPtyData: dataEmitter.event,
+    onPtyExit: exitEmitter.event,
+    isRunning: (botId) => running.has(botId),
+    startBot,
+    // Mirrors PtyManager.sendPrompt: auto-starts a stopped bot, then delivers the line
+    sendPrompt: vi.fn(async (botId: string, prompt: string) => {
       if (!running.has(botId)) {
-        return false;
+        const started = await startBot(botId);
+        if (started.state === 'error') {
+          return { ok: false, session: started, error: started.errorMessage };
+        }
       }
-      writes.push({ botId, data });
-      return true;
+      writes.push({ botId, data: prompt });
+      return { ok: true };
     }),
     triggerHandoffState: vi.fn((fromBotId: string, toBotId: string, toBotName: string) => {
       handoffStates.push({ fromBotId, toBotId, toBotName });
@@ -147,6 +154,8 @@ function createHarness(options?: {
     },
     dedupeWindowMs: options?.dedupeWindowMs,
     now: options?.now,
+    // Claude bots talk through the hub MCP server; the others answer with HANDOFF lines
+    getReplyChannel: (bot) => (bot.cliProvider === 'claude' ? 'mcp' : 'text'),
   });
 
   return {
@@ -458,5 +467,101 @@ describe('handoffEngine — Turn Lock (Trava de Turnos) & PTY integration', () =
     expect(h.writes[0].botId).toBe('bot-coder');
 
     h.engine.dispose();
+  });
+});
+
+describe('handoffEngine — hub MCP messages (send_to_bot)', () => {
+  it('formats bot-to-bot messages with the reply channel the receiver can use', () => {
+    expect(formatBotToBotMessage('@bot1', 'Revise o auth', 'mcp')).toBe(
+      '[Handoff de @bot1] Revise o auth. Para responder, use a ferramenta send_to_bot do servidor MCP bothub com to="@bot1".'
+    );
+    expect(formatBotToBotMessage('@bot1', 'Revise o auth', 'text')).toContain(
+      'escreva uma linha começando com "HANDOFF @bot1: "'
+    );
+  });
+
+  it('delivers mcp messages through sendPrompt with reply hints, longer limits and Turn Lock accounting', async () => {
+    const h = createHarness({ runningBotIds: ['bot-arch'] });
+    const longMessage = 'Contexto detalhado. '.repeat(40).trim(); // > 280 chars, < 2000
+
+    // Claude (@arquiteto) -> Copilot (@revisor), which is stopped and gets auto-started
+    const r1 = await h.engine.dispatchHandoff({
+      fromBotId: 'bot-arch',
+      toBotHandle: '@revisor',
+      action: longMessage,
+      source: 'mcp',
+    });
+    expect(r1.ok).toBe(true);
+    expect(r1.event?.source).toBe('mcp');
+    expect(r1.event?.chainDepth).toBe(1);
+    expect(h.ptyManager.startBot).toHaveBeenCalledWith('bot-rev');
+    expect(h.writes[0]).toEqual({
+      botId: 'bot-rev',
+      data: formatBotToBotMessage('@arquiteto', longMessage.replace(/\.$/, ''), 'text'),
+    });
+    expect(h.logEntries[0]).toContain('@arquiteto -> @revisor (source=mcp, turno=1)');
+
+    // Copilot answers back -> Claude receives the MCP reply hint
+    const r2 = await h.engine.dispatchHandoff({
+      fromBotId: 'bot-rev',
+      toBotHandle: '@arquiteto',
+      action: 'Feito',
+      source: 'auto',
+    });
+    expect(r2.ok).toBe(true);
+    expect(h.writes[1].data).toContain('send_to_bot do servidor MCP bothub com to="@revisor"');
+
+    // 3rd automated hop is blocked by the Turn Lock...
+    const r3 = await h.engine.dispatchHandoff({
+      fromBotId: 'bot-arch',
+      toBotHandle: '@revisor',
+      action: 'Mais uma rodada',
+      source: 'mcp',
+    });
+    expect(r3.ok).toBe(false);
+    expect(r3.turnLock.locked).toBe(true);
+    expect(h.writes).toHaveLength(2);
+
+    // ...and a new human chat turn does not silently drop the pending (blocked) handoff
+    expect(h.engine.noteUserTurn().locked).toBe(true);
+    h.engine.resetTurnLock();
+
+    // Once nothing is pending, a user turn restarts the automated chain
+    await h.engine.dispatchHandoff({ fromBotId: 'bot-arch', toBotHandle: '@revisor', action: 'Rodada A', source: 'mcp' });
+    expect(h.engine.getTurnLockState().chainDepth).toBe(1);
+    expect(h.engine.noteUserTurn()).toMatchObject({ chainDepth: 0, locked: false });
+
+    h.engine.dispose();
+  });
+
+  it('reports delivery failures instead of recording a dispatched handoff', async () => {
+    const h = createHarness({ runningBotIds: ['bot-arch'], autoStartSucceeds: false });
+    const res = await h.engine.dispatchHandoff({
+      fromBotId: 'bot-arch',
+      toBotHandle: '@coder',
+      action: 'Codificar módulo X',
+      source: 'mcp',
+    });
+    expect(res.ok).toBe(false);
+    expect(res.error).toBe('CLI indisponível');
+    expect(res.turnLock.chainDepth).toBe(0);
+    expect(h.logEntries).toHaveLength(0);
+    h.engine.dispose();
+  });
+
+  it('detects directives behind Claude\'s "●" marker and Copilot Markdown emphasis', () => {
+    const handles = ['@arquiteto', '@coder'];
+    expect(parseHandoffDirectiveFromLine('● HANDOFF @coder: criar endpoint', handles, '@arquiteto')).toEqual({
+      toBotHandle: '@coder',
+      action: 'criar endpoint',
+    });
+    expect(parseHandoffDirectiveFromLine('**HANDOFF @coder:** criar endpoint', handles, '@arquiteto')).toEqual({
+      toBotHandle: '@coder',
+      action: 'criar endpoint',
+    });
+    expect(parseHandoffDirectiveFromLine('`@coder criar endpoint`', handles, '@arquiteto')).toEqual({
+      toBotHandle: '@coder',
+      action: 'criar endpoint',
+    });
   });
 });

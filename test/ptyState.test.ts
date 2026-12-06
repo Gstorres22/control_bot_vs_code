@@ -389,8 +389,15 @@ describe('ptyManager — terminateProcessTree, sendPrompt, bootstrap guard & Ele
     fakePty.writes.length = 0;
     fakePty.emitData('\x1b[2J\x1b[HWelcome to Claude Code\r\n\r\n> \r\n');
     await vi.advanceTimersByTimeAsync(5000);
-    const promptWrites = fakePty.writes.filter((w) => !w.includes('.memoria'));
-    expect(promptWrites).toEqual(['Listar arquivos do projeto', '\r', 'Segunda mensagem', '\r']);
+    // Bootstrap (role + .memoria directive) goes first through the same queue, then the prompts
+    expect(fakePty.writes).toEqual([
+      buildBootstrapPrompt(bot),
+      '\r',
+      'Listar arquivos do projeto',
+      '\r',
+      'Segunda mensagem',
+      '\r',
+    ]);
 
     // Quick Action write & resize pass directly to PTY
     fakePty.writes.length = 0;
@@ -465,6 +472,28 @@ describe('ptyManager — terminateProcessTree, sendPrompt, bootstrap guard & Ele
     expect(fakePty.writes).toEqual(['Olá']);
     await vi.advanceTimersByTimeAsync(200);
     expect(fakePty.writes).toEqual(['Olá', '\r']);
+
+    // Once the CLI enables bracketed paste (ESC[?2004h), long prompts are wrapped so the
+    // following Enter submits instead of being swallowed into the paste
+    fakePty.writes.length = 0;
+    fakePty.emitData('\x1b[?2004h> ');
+    await vi.advanceTimersByTimeAsync(1500);
+    const longPrompt = 'x'.repeat(400);
+    await manager.sendPrompt(bot.id, longPrompt);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fakePty.writes).toEqual([`\x1b[200~${longPrompt}\x1b[201~`]);
+    await vi.advanceTimersByTimeAsync(130);
+    expect(fakePty.writes).toEqual([`\x1b[200~${longPrompt}\x1b[201~`, '\r']);
+
+    // Without bracketed paste, the Enter waits longer for long text
+    fakePty.writes.length = 0;
+    fakePty.emitData('\x1b[?2004l> ');
+    await vi.advanceTimersByTimeAsync(1500);
+    await manager.sendPrompt(bot.id, longPrompt);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(fakePty.writes).toEqual([longPrompt]);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(fakePty.writes).toEqual([longPrompt, '\r']);
 
     manager.dispose();
   });

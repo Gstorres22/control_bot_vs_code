@@ -21,12 +21,23 @@ export interface HandoffBotStoreLike {
   getBotByHandle(handle: string): BotConfig | undefined;
 }
 
+export interface HandoffDeliveryResult {
+  ok: boolean;
+  session?: BotSessionSnapshot;
+  error?: string;
+  queued?: boolean;
+  blockedBy?: string;
+}
+
 export interface HandoffPtyManagerLike {
   readonly onPtyData: vscode.Event<PtyDataEvent>;
   readonly onPtyExit: vscode.Event<PtyExitEvent>;
   isRunning(botId: string): boolean;
-  startBot(botId: string, cols?: number, rows?: number): Promise<BotSessionSnapshot>;
-  write(botId: string, data: string): boolean;
+  /**
+   * Delivers a chat line to a bot exactly like the user's chat bar does: auto-starts a stopped
+   * bot, waits for the CLI to be ready and never types into startup dialogs.
+   */
+  sendPrompt(botId: string, prompt: string): Promise<HandoffDeliveryResult>;
   triggerHandoffState(
     fromBotId: string,
     toBotId: string,
@@ -50,6 +61,12 @@ export interface HandoffEngineOptions {
   maxRecentHandoffs?: number;
   /** Clock provider for deterministic testing */
   now?: () => number;
+  /**
+   * How a target bot can answer another bot: `mcp` (hub MCP tool `send_to_bot`) or `text`
+   * (printing a `HANDOFF @handle: ...` line). Used to tell the receiver how to reply.
+   */
+  getReplyChannel?: (bot: BotConfig) => 'mcp' | 'text';
+  log?: (line: string) => void;
 }
 
 export interface ParsedHandoffDirective {
@@ -60,6 +77,8 @@ export interface ParsedHandoffDirective {
 const DEFAULT_DEDUPE_WINDOW_MS = 8000;
 const DEFAULT_MAX_RECENT_HANDOFFS = 50;
 const MAX_ACTION_LENGTH = 280;
+/** Bot-to-bot messages sent through the hub MCP tool may carry more context than PTY directives. */
+const MAX_MCP_MESSAGE_LENGTH = 2000;
 const MAX_LINE_BUFFER_CHARS = 4096;
 
 const ECHO_IGNORE_PATTERNS: readonly RegExp[] = [
@@ -72,17 +91,33 @@ const ECHO_IGNORE_PATTERNS: readonly RegExp[] = [
 /**
  * Normalizes a handoff action into a single concise, objective line without chitchat.
  */
-export function sanitizeHandoffAction(rawAction: string): string {
+export function sanitizeHandoffAction(rawAction: string, maxLength = MAX_ACTION_LENGTH): string {
   const collapsed = stripAnsi(rawAction)
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/\.+$/, '')
     .trim();
 
-  if (collapsed.length <= MAX_ACTION_LENGTH) {
+  if (collapsed.length <= maxLength) {
     return collapsed;
   }
-  return `${collapsed.slice(0, MAX_ACTION_LENGTH - 3).trimEnd()}...`;
+  return `${collapsed.slice(0, maxLength - 3).trimEnd()}...`;
+}
+
+/**
+ * One-line message delivered to a bot when another bot talks to it, including how to answer
+ * (hub MCP tool for MCP-capable CLIs, `HANDOFF @handle:` line for the others).
+ */
+export function formatBotToBotMessage(
+  fromBotName: string,
+  message: string,
+  replyChannel: 'mcp' | 'text'
+): string {
+  const reply =
+    replyChannel === 'mcp'
+      ? `Para responder, use a ferramenta send_to_bot do servidor MCP bothub com to="${fromBotName}".`
+      : `Para responder, escreva uma linha começando com "HANDOFF ${fromBotName}: " seguida da resposta.`;
+  return `[Handoff de ${fromBotName}] ${message}. ${reply}`;
 }
 
 /**
@@ -158,9 +193,12 @@ export function parseHandoffDirectiveFromLine(
       ).toLowerCase()
     : undefined;
 
-  // Strip optional leading bullet/prompt decorators (e.g. "- ", "* ", "> ", "→ ", "=> ")
+  // Strip optional leading bullet/prompt decorators (e.g. "- ", "* ", "> ", "→ ", "=> ", and
+  // Claude Code's "● " reply marker) plus Markdown emphasis/code marks that chat models such as
+  // Copilot wrap around directives ("**HANDOFF @coder:** ...", "`@coder ...`").
   const strippedPrefix = cleanLine
-    .replace(/^(?:[-*•>❯›→]|=>)+\s*/, '')
+    .replace(/(\*\*|__|`)/g, '')
+    .replace(/^(?:[-*•●⏺>❯›→]|=>)+\s*/, '')
     .trim();
 
   if (!strippedPrefix) {
@@ -295,6 +333,15 @@ export class TurnLockController {
     return this.getState();
   }
 
+  /** New human turn: restart the automated chain unless a blocked handoff awaits approval. */
+  public noteUserTurn(): TurnLockState {
+    if (!this.pendingHandoff) {
+      this.chainDepth = 0;
+      this.locked = false;
+    }
+    return this.getState();
+  }
+
   public setMaxChainedHandoffs(max: number): TurnLockState {
     this.maxChainedHandoffs = clampMaxChainedHandoffs(max);
     if (this.chainDepth < this.maxChainedHandoffs && !this.pendingHandoff) {
@@ -316,6 +363,8 @@ export class HandoffEngine implements vscode.Disposable {
   private readonly dedupeWindowMs: number;
   private readonly maxRecentHandoffs: number;
   private readonly now: () => number;
+  private readonly getReplyChannel: (bot: BotConfig) => 'mcp' | 'text';
+  private readonly log?: (line: string) => void;
 
   private config: HandoffConfig;
   private readonly turnLock: TurnLockController;
@@ -348,6 +397,8 @@ export class HandoffEngine implements vscode.Disposable {
     this.dedupeWindowMs = options.dedupeWindowMs ?? DEFAULT_DEDUPE_WINDOW_MS;
     this.maxRecentHandoffs = options.maxRecentHandoffs ?? DEFAULT_MAX_RECENT_HANDOFFS;
     this.now = options.now ?? Date.now;
+    this.getReplyChannel = options.getReplyChannel ?? (() => 'text');
+    this.log = options.log;
 
     this.config = {
       maxChainedHandoffs: clampMaxChainedHandoffs(
@@ -429,6 +480,20 @@ export class HandoffEngine implements vscode.Disposable {
     return nextState;
   }
 
+  /**
+   * The user spoke to a bot through the chat bar: a new human turn starts, so the chain of
+   * automated bot-to-bot handoffs counts from zero again (a pending blocked handoff still
+   * needs explicit approval).
+   */
+  public noteUserTurn(): TurnLockState {
+    const before = this.turnLock.getState();
+    const nextState = this.turnLock.noteUserTurn();
+    if (before.chainDepth !== nextState.chainDepth || before.locked !== nextState.locked) {
+      this.turnLockEmitter.fire(nextState);
+    }
+    return nextState;
+  }
+
   public dispose(): void {
     if (this.disposed) {
       return;
@@ -461,7 +526,10 @@ export class HandoffEngine implements vscode.Disposable {
   private async performDispatch(
     req: HandoffDispatchRequest
   ): Promise<HandoffDispatchResult> {
-    const cleanAction = sanitizeHandoffAction(req.action);
+    const cleanAction = sanitizeHandoffAction(
+      req.action,
+      req.source === 'mcp' ? MAX_MCP_MESSAGE_LENGTH : MAX_ACTION_LENGTH
+    );
     if (!cleanAction) {
       return {
         ok: false,
@@ -492,7 +560,11 @@ export class HandoffEngine implements vscode.Disposable {
     }
 
     const fromBotName = sourceBot ? sourceBot.name : 'Usuário';
-    const command = formatLaconicHandoffCommand(fromBotName, cleanAction);
+    // Bot-originated messages tell the receiver how to answer back; user handoffs stay laconic
+    const command =
+      sourceBot && req.source !== 'user'
+        ? formatBotToBotMessage(fromBotName, cleanAction, this.getReplyChannel(targetBot))
+        : formatLaconicHandoffCommand(fromBotName, cleanAction);
     const evaluation = this.turnLock.evaluate(req.source);
 
     if (!evaluation.allowed) {
@@ -523,26 +595,23 @@ export class HandoffEngine implements vscode.Disposable {
       };
     }
 
-    // Auto-start target bot PTY if stopped
-    if (!this.ptyManager.isRunning(targetBot.id)) {
-      try {
-        const started = await this.ptyManager.startBot(targetBot.id);
-        if (started.state === 'error' || !this.ptyManager.isRunning(targetBot.id)) {
-          return {
-            ok: false,
-            turnLock: this.turnLock.getState(),
-            error:
-              started.errorMessage ??
-              `Não foi possível iniciar o bot destino ${targetBot.name}.`,
-          };
-        }
-      } catch (error) {
-        return {
-          ok: false,
-          turnLock: this.turnLock.getState(),
-          error: error instanceof Error ? error.message : String(error),
-        };
-      }
+    // Deliver through the same path as the chat bar: auto-starts a stopped target, waits for the
+    // CLI to be ready and never types into startup dialogs (e.g. Claude's folder-trust prompt).
+    let delivery: HandoffDeliveryResult;
+    try {
+      delivery = await this.ptyManager.sendPrompt(targetBot.id, command);
+    } catch (error) {
+      delivery = { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+    if (!delivery.ok) {
+      const error =
+        delivery.error ?? `Não foi possível entregar a mensagem ao bot destino ${targetBot.name}.`;
+      this.log?.(`[Handoff] ${fromBotName} -> ${targetBot.name} (${req.source}) falhou: ${error}`);
+      return {
+        ok: false,
+        turnLock: this.turnLock.getState(),
+        error,
+      };
     }
 
     const turnLock = this.turnLock.recordDispatched(req.source);
@@ -568,22 +637,19 @@ export class HandoffEngine implements vscode.Disposable {
       this.ptyManager.triggerHandoffState(sourceBot.id, targetBot.id, targetBot.name);
     }
 
-    // Inject concise 1-line command into target bot's native PTY stdin
-    const written = this.ptyManager.write(targetBot.id, `${command}\r`);
-    if (!written) {
-      return {
-        ok: false,
-        event,
-        turnLock,
-        error: `Falha ao escrever comando de handoff no PTY de ${targetBot.name}.`,
-      };
-    }
-
+    this.log?.(
+      `[Handoff] ${fromBotName} -> ${targetBot.name} (${req.source}, turno ${turnLock.chainDepth}/${turnLock.maxChainedHandoffs}) ` +
+        (delivery.queued
+          ? `na fila${delivery.blockedBy ? ` — destino aguardando "${delivery.blockedBy}"` : ' — destino iniciando'}`
+          : 'entregue')
+    );
     this.emitHandoff(event, turnLock);
     return {
       ok: true,
       event,
       turnLock,
+      queued: delivery.queued,
+      blockedBy: delivery.blockedBy,
     };
   }
 
@@ -629,11 +695,18 @@ export class HandoffEngine implements vscode.Disposable {
         continue;
       }
 
+      this.log?.(
+        `[Handoff] Diretiva detectada na saída de ${sourceBot.name}: ${directive.toBotHandle} "${directive.action.slice(0, 80)}"`
+      );
       void this.dispatchHandoff({
         fromBotId: botId,
         toBotHandle: directive.toBotHandle,
         action: directive.action,
         source: 'auto',
+      }).then((result) => {
+        if (!result.ok && result.error) {
+          this.log?.(`[Handoff] Diretiva de ${sourceBot.name} não entregue: ${result.error}`);
+        }
       });
     }
   }

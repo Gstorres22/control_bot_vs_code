@@ -57,6 +57,8 @@ export interface CopilotLmSessionOptions {
   log?: (line: string) => void;
   onModelChange?: (modelLabel: string | undefined) => void;
   onBusyChange?: (busy: boolean) => void;
+  /** Current hub roster + messaging rules, re-read on every request (bots can be added anytime) */
+  getHubRosterText?: () => string;
 }
 
 interface ConversationTurn {
@@ -271,6 +273,7 @@ export class CopilotLmSession implements PtyProcess {
   private readonly log?: (line: string) => void;
   private readonly onModelChange?: (modelLabel: string | undefined) => void;
   private readonly onBusyChange?: (busy: boolean) => void;
+  private readonly getHubRosterText?: () => string;
 
   private readonly dataListeners = new Set<(data: string) => void>();
   private readonly exitListeners = new Set<(event: PtyExitData) => void>();
@@ -295,6 +298,7 @@ export class CopilotLmSession implements PtyProcess {
     this.log = options.log;
     this.onModelChange = options.onModelChange;
     this.onBusyChange = options.onBusyChange;
+    this.getHubRosterText = options.getHubRosterText;
   }
 
   public getActiveModel(): string | undefined {
@@ -832,8 +836,12 @@ export class CopilotLmSession implements PtyProcess {
     }
     lines.push(`Regra de memória compartilhada: ${BOOTSTRAP_MEMORY_DIRECTIVE}`);
     lines.push(
-      'Para delegar uma tarefa a outro bot do hub, escreva uma linha começando com "HANDOFF @handle: <ação objetiva>".'
+      'Para delegar uma tarefa ou responder a outro bot do hub, escreva uma linha começando com "HANDOFF @handle: <mensagem objetiva>" (texto puro, sem Markdown, em uma única linha).'
     );
+    const roster = this.getHubRosterText?.().trim();
+    if (roster) {
+      lines.push(roster);
+    }
     if (this.planMode) {
       lines.push(
         'MODO DE PLANEJAMENTO ATIVO: apresente primeiro um plano enxuto e objetivo em etapas antes de propor código.'

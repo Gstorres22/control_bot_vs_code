@@ -445,6 +445,8 @@ export class BotHubWebviewBridge implements vscode.Disposable {
           this.deps.output.appendLine(
             `[BotHub] bot:sendPrompt -> ${message.botId} (${trimmed.length} chars)`
           );
+          // A human message starts a new turn: automated bot-to-bot chains count from zero again
+          this.deps.handoffEngine.noteUserTurn();
           const result = await this.deps.ptyManager.sendPrompt(message.botId, trimmed);
           if (result.session) {
             this.postMessage({ type: 'bot:sessionUpdate', session: result.session });
